@@ -80,6 +80,7 @@ Each ticked pass is written as `<name>_<pass>.png` and becomes a hidden layer in
 | --- | --- | --- | --- | --- |
 | Mist | `mist` | Screen | Mist pass; *Start* and *Depth* (the world's mist settings) in the panel | greyscale, stretched to black–white per image |
 | AO | `ao` | Multiply | Ambient Occlusion pass; *AO distance* in the panel | greyscale, stretched to black–white per image |
+| Edge mask | `edge` | Multiply | the AOV `odv_edge`, from nodes *Set up* adds to every material; *Edge width* in the panel | greyscale, stretched per image and inverted: white where flat, darker along edges and corners |
 | Light groups | `light_<group>` | Linear Dodge (Add) | one per light group of the view layer (*View Layer › Light Groups*) | colour, scene view transform, denoised |
 | Reflection | `reflection` | Linear Dodge (Add) | (Glossy Direct + Indirect) × Glossy Color | colour, scene view transform, denoised |
 | Refraction | `refraction` | Linear Dodge (Add) | (Transmission Direct + Indirect) × Transmission Color | colour, scene view transform, denoised |
@@ -88,15 +89,20 @@ Each ticked pass is written as `<name>_<pass>.png` and becomes a hidden layer in
 | Albedo | `albedo` | Normal | Diffuse Color pass | colour, scene view transform |
 | Custom AOVs | `aov_<name>` | Normal | every AOV of the view layer except `odv_matid` | exact values, Standard view |
 
-Layer order, top to bottom: `matid`, custom AOVs, `mist`, `ao`, the Add layers, `albedo`, then the beauty (or the photo-match layers). All extra layers are hidden.
+Layer order, top to bottom: `matid`, custom AOVs, `mist`, `ao` and `edge`, the Add layers, `albedo`, then the beauty (or the photo-match layers). All extra layers are hidden.
 
-**Presets.** *Minimal*: no extra passes. *Photo match*: AO. *Full*: everything except environment and albedo. A preset ticks its passes and runs *Set up output*; ticking by hand takes effect with the next *Set up output*. The status box says when the ticks and the set-up differ.
+**Presets.** *Minimal*: no extra passes. *Photo match*: AO. *Full*: everything except environment, albedo and the edge mask (the one pass that changes the materials). A preset ticks its passes and runs *Set up output*; ticking by hand takes effect with the next *Set up output*. The status box says when the ticks and the set-up differ.
 
 **One layer per pass.** The checklist adds to what *Set up* already puts into the PSD: `render`, `shadow` and `photo` in a photo match, and `matid`. The shadow catcher is not in the checklist because a photo match delivers it as `shadow` already.
 
 **Set up output** turns on the Cycles passes the ticked aids need and adds two File Output nodes: `odv_aids` (mist and AO, *Raw* view, so the values are linear before stretching) and `odv_light` (light groups and light passes, the scene's view transform). Custom AOVs go to the ID node (`odv_matid`, Standard view). Light groups, reflection and refraction get a compositor *Denoise* node each (*Denoise light passes*, on by default), because Cycles denoises only the Combined pass. Unticking a pass and running *Set up* again removes its nodes and items; the Cycles passes stay on.
 
-**Stretched per image.** Mist and AO are stretched from the darkest to the lightest value of each render, so the same grey means different distances in different cameras. They are meant to be adjusted in post.
+**Edge mask.** Ticking *Edge mask* and running *Set up output* adds the AOV `odv_edge` (Value) to the view layer and a frame *odv edge mask* of tagged nodes to every material: a *Bevel* node with the *Edge width* as its radius, compared with the plain normal (1 − their dot product), written where the surface is opaque enough to stop the ray, as the material ID is, so a cut-out does not add its edges to the surface behind it. The surface shader is not touched, and the beauty does not change (checked pixel by pixel in the headless test).
+Materials added after *Set up* (a new surface from an Archicad update) have no edge nodes: the status box then asks for *Set up output* again, as it does after a change of *Edge width*.
+Unticking and running *Set up* removes the AOV and the nodes; the nodes stay while another scene of the file has the edge mask ticked, because the materials are shared. *Assign material IDs* leaves them alone.
+The *Bevel* node only works in Cycles: in EEVEE the mask stays flat. It is noisy at low sample counts, and an edge seen against the background shows less than an edge between two faces, because only one of its faces is visible.
+
+**Stretched per image.** Mist, AO and the edge mask are stretched from the darkest to the lightest value of each render, so the same grey means different distances in different cameras. They are meant to be adjusted in post.
 
 **Add layers are brighter than Blender.** An image editor adds the layers' display values, Blender adds light in linear light. Measured (headless, Standard view, two light groups covering every light): in linear light the light groups add up to the beauty exactly (max difference 0.0 of 255), on display values the Add stack is brighter by 37 of 255 on average, up to 52. Switch them on one at a time, or lower their opacity.
 
@@ -121,7 +127,7 @@ The PSD is written on a separate thread after the render, so neither the interfa
 ## Limitations
 
 - Stills only; animations are not handled.
-- Extra passes not yet available: an edge mask (#27), object IDs (#28), line art (#29).
+- Extra passes not yet available: object IDs (#28), line art (#29).
 - Light groups and light passes stacked as Add layers do not add up to the beauty in the image editor (see [Extra passes](#extra-passes)).
 - Only the photo-match set-up described above is recognised: an *Alpha Over* fed by the *Render Layers* image, directly before the output. Other compositor set-ups give the scene's output as one `beauty` layer.
 - Uses `Scene.compositing_node_group`, which Blender 5.3 marks as deprecated, to be removed in Blender 6.0. Photographer uses it too.
@@ -138,3 +144,4 @@ Blender 5.3, a scene with material IDs assigned and two cameras:
 5. Photo-match scene: *Set up output* again; F12; the PSD has `render`, `shadow` (Multiply) and `photo` visible, and switching `composite` on shows nearly the same image.
 6. *Keep separate files* off, F12: only the PSD is left.
 7. A scene with two light groups, a glass and an emitting object: *Extra passes › Full*; the status box shows *Extra passes* ticked. F12: the PSD has the beauty visible and hidden layers `light_<group>`, `reflection`, `refraction`, `emission` (Linear Dodge), `ao` (Multiply), `mist` (Screen) under `matid`; mist and AO span black to white. *Minimal*: the extra nodes are gone from the compositor.
+8. *Edge mask* ticked, *Set up output*: each material has an *odv edge mask* frame. F12 in Cycles: the beauty looks as before, the PSD has a hidden Multiply layer `edge`, white with darker edges and corners. Untick, *Set up output*: the frames are gone.

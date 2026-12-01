@@ -5,6 +5,12 @@ Versions follow semantic versioning; tags are `vX.Y.Z` on `main` (see `docs/RELE
 
 ## Unreleased
 
+### Added
+
+- Archicad FBX Updater: *Check before update* (on by default). *Update model from FBX* imports first and shows in a dialog what the update will change: the updated, new and missing surfaces (listed by name, missing ones marked *emptied*, *left as it is* or *already empty*), the offset, the clean-up options and the warnings. *Update* applies exactly that, from the same import; *Cancel* leaves the scene as it was (#7).
+- Archicad FBX Updater: an *Offset* per target collection, added to the FBX coordinates on every update, to bring a model far from the origin close to it or to place versions next to each other. A changed offset moves the model by the difference (*Move model*, or at the next update), so it never jumps; *Copy from* takes another collection's offset (#11).
+- Post-production output: *Edge mask* extra pass. *Set up output* adds a Bevel-based AOV to every material (Cycles only) without changing the beauty; the PSD gets a hidden Multiply layer `edge`, white with darker edges, stretched per image (#27).
+
 ## 0.0.7 (2026-11-15)
 
 ### Fixed

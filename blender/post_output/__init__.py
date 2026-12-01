@@ -21,8 +21,10 @@ Extra passes (#22) are post-production aids, ticked in the panel or set by a
 preset: mist and AO (written with the Raw view, stretched to black-white per
 image when read), light groups, reflection, refraction, emission, environment
 and albedo (scene view transform; light groups and light passes denoised in the
-compositor), and the view layer's own AOVs (Standard view, exact). Each becomes
-one hidden layer with its blend mode. A pass the PSD already has for another
+compositor), the view layer's own AOVs (Standard view, exact) and an edge mask
+(#27: an AOV written by tagged nodes in every material, see `edge.py`; Raw
+view, stretched and inverted when read). Each becomes one hidden layer with its
+blend mode. A pass the PSD already has for another
 reason (render, shadow, photo, matid) never gets a second layer.
 
 The PSD is written when Blender writes the render (a render queue such as
@@ -46,7 +48,7 @@ import numpy as np
 from bpy.app.handlers import persistent
 from bpy_extras.io_utils import ExportHelper
 
-from . import psd
+from . import edge, psd
 from ..material_id import AOV_NAME
 
 NODE_NAME = "odv_matid"       # File Output, Standard view, 16-bit RGB: matid, shadow, aov_<name>
@@ -65,6 +67,8 @@ PASSES = {
     "mist": ("Mist", "Cycles Mist pass (distance from the camera), greyscale, stretched to "
                      "black-white per image. Screen layer"),
     "ao": ("AO", "Ambient Occlusion pass, greyscale, stretched to black-white per image. Multiply layer"),
+    "edge": ("Edge mask", "Edges and corners dark on white, from a Bevel node that Set up adds to every "
+                          "material (Cycles only), stretched per image. Multiply layer"),
     "lightgroups": ("Light groups", "One layer per light group of the view layer, scene view transform. "
                                     "Linear Dodge (Add) layers"),
     "reflection": ("Reflection", "Glossy direct + indirect, times glossy colour, scene view transform. "
@@ -84,12 +88,13 @@ PRESETS = {
                            "photo match)", ()),
     "PHOTO": ("Photo match", "Minimal and AO. A photo match delivers the shadow catcher as its shadow "
                              "layer already", ("ao",)),
-    "FULL": ("Full", "Every extra pass except environment and albedo",
+    "FULL": ("Full", "Every extra pass except environment, albedo and the edge mask (which adds "
+                     "nodes to every material)",
              ("mist", "ao", "lightgroups", "reflection", "refraction", "emission", "aovs")),
 }
-GREY_ROLES = ("mist", "ao")
+GREY_ROLES = ("mist", "ao", "edge")
 ADD_ROLES = ("reflection", "refraction", "emission", "environment")
-SIMPLE_SOURCES = {"mist": "Mist", "ao": "Ambient Occlusion", "emission": "Emission",
+SIMPLE_SOURCES = {"mist": "Mist", "ao": "Ambient Occlusion", "edge": edge.AOV_NAME, "emission": "Emission",
                   "environment": "Environment", "albedo": "Diffuse Color"}
 LIGHT_SUMS = {"reflection": "Glossy", "refraction": "Transmission"}
 GEOMETRY = {'MESH', 'CURVE', 'SURFACE', 'META', 'FONT', 'CURVES', 'POINTCLOUD', 'VOLUME'}
@@ -118,6 +123,12 @@ class ODV_PG_post_output(bpy.types.PropertyGroup):
         default=True,
         description="After an F12 render, save the beauty to the output path and write the PSD. "
                     "When off, use Image › Save Layered PSD... in the Image Editor")
+    edge_radius: bpy.props.FloatProperty(
+        name="Edge width",
+        default=0.02, min=0.0005, soft_max=0.2, precision=3,
+        subtype='DISTANCE', unit='LENGTH',
+        description="Radius of the Bevel node in the edge mask: how far from an edge the mask "
+                    "reaches. Takes effect with Set up output")
     denoise: bpy.props.BoolProperty(
         name="Denoise light passes",
         default=True,
@@ -144,7 +155,7 @@ def pass_roles(view_layer, s):
     keys = ticked(s)
     out = {NODE_NAME: [], AIDS_NODE: [k for k in GREY_ROLES if k in keys], LIGHT_NODE: []}
     if "aovs" in keys:
-        out[NODE_NAME] = ["aov_" + a.name for a in view_layer.aovs if a.name != AOV_NAME]
+        out[NODE_NAME] = ["aov_" + a.name for a in view_layer.aovs if a.name not in (AOV_NAME, edge.AOV_NAME)]
     if "lightgroups" in keys:
         out[LIGHT_NODE] = ["light_" + lg.name for lg in view_layer.lightgroups]
     out[LIGHT_NODE] += [k for k in ADD_ROLES + ("albedo",) if k in keys]
@@ -363,7 +374,7 @@ def _aid_spec(role):
         return 0, b"norm"
     if role.startswith("light_") or role in ADD_ROLES:
         return 1, b"lddg"
-    if role == "ao":
+    if role in ("ao", "edge"):
         return 2, b"mul "
     if role == "mist":
         return 3, b"scrn"
@@ -374,12 +385,18 @@ def _aid_spec(role):
 
 def _aid_layers(px):
     """Hidden layers of the extra passes, bottom first: albedo, light groups and light
-    passes (Add), AO (Multiply), mist (Screen), custom AOVs. Within a rank, in the
-    order of the File Output items."""
+    passes (Add), AO and edge mask (Multiply), mist (Screen), custom AOVs. Within a
+    rank, in the order of the File Output items. The edge mask is inverted after
+    stretching: white where flat, darkest at the strongest edge."""
     found = [(spec, role) for role in px if (spec := _aid_spec(role))]
     found.sort(key=lambda t: t[0][0])
-    return [psd.Layer(role, _stretch(px[role]) if role in GREY_ROLES else px[role][..., :3],
-                      False, spec[1]) for spec, role in found]
+    layers = []
+    for spec, role in found:
+        pixels = _stretch(px[role]) if role in GREY_ROLES else px[role][..., :3]
+        if role == "edge":
+            pixels = MAX - pixels
+        layers.append(psd.Layer(role, pixels, False, spec[1]))
+    return layers
 
 
 def _write(job):
@@ -835,6 +852,23 @@ def _passes_note(view_layer, s, roles):
     return note
 
 
+def _setup_edge(scene, view_layer, s):
+    """The edge mask's AOV and material nodes (#27), before the passes are linked.
+    Unticked, they are removed, the nodes only if no other scene has it ticked.
+    Returns a note for the set-up message."""
+    if s.pass_edge:
+        n = edge.install(view_layer, s.edge_radius)
+        return f". Edge mask nodes in {n} materials"
+    others = any(getattr(settings(sc), "pass_edge", False) for sc in bpy.data.scenes if sc != scene)
+    had = view_layer.aovs.get(edge.AOV_NAME) is not None
+    n = edge.uninstall(view_layer, keep_nodes=others)
+    if n:
+        return f". Edge mask nodes removed from {n} materials"
+    if had and others:
+        return ". Edge mask nodes kept: another scene has the edge mask ticked"
+    return ""
+
+
 def setup(scene, view_layer):
     """Set the scene up for post-production output. Returns (level, message)."""
     r = scene.render
@@ -874,12 +908,13 @@ def setup(scene, view_layer):
         o.type in GEOMETRY and not o.hide_render and getattr(o, "is_shadow_catcher", False)
         for o in scene.objects)
     s = settings(scene)
+    edge_note = _setup_edge(scene, view_layer, s)
     roles = pass_roles(view_layer, s)
     removed = _set_items(fo, [ITEM_NAME] + (["shadow"] if catchers else []) + roles[NODE_NAME])
     g.links.new(rl.outputs[AOV_NAME], fo.inputs[ITEM_NAME])
     if _setup_passes(g, scene, view_layer, rl, fo, roles, directory, s.denoise):
         removed = True
-    passes = _passes_note(view_layer, s, roles)
+    passes = _passes_note(view_layer, s, roles) + edge_note
 
     if pm is None:
         old = g.nodes.get(LAYERS_NODE)
@@ -960,6 +995,12 @@ def _pass_lines(scene, view_layer):
     if not want and not have:
         return []
     if want == have:
+        if "edge" in want:
+            stale = edge.missing(s.edge_radius)
+            if stale:
+                return [(False, f"Run Set up output: edge mask nodes missing or with another width in "
+                                f"{len(stale)} materials ({', '.join(m.name for m in stale[:3])}"
+                                f"{' …' if len(stale) > 3 else ''})")]
         return [(True, f"Extra passes: {len(want)}")]
     missing, extra = sorted(want - have), sorted(have - want)
     text = "Run Set up output: " + "; ".join(
@@ -1138,6 +1179,9 @@ class ODV_PT_post_passes(bpy.types.Panel):
         col.prop(s, "pass_ao")
         if s.pass_ao and world:
             col.prop(world.light_settings, "distance", text="AO distance")
+        col.prop(s, "pass_edge")
+        if s.pass_edge:
+            col.prop(s, "edge_radius")
 
         col = layout.column(align=True)
         col.label(text="Colour, scene view transform")
