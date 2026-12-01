@@ -37,7 +37,7 @@ Their settings are not needed: materials are set up in Blender.
 *Update model from FBX* stays greyed out until an FBX file is selected.
 Every field and button explains itself in its tooltip.
 
-**Update model from FBX** imports the file, joins everything and splits it again into one object per material, named after the material, which is the Archicad surface.
+**Update model from FBX** imports the file and regroups it into one object per material, named after the material, which is the Archicad surface: the faces of every element with that material, in world coordinates, with their UV maps, normals and other mesh attributes. This works on the mesh data directly (#16), not through Blender's join and separate operators, so it does not depend on the active window, view layer or selection, and on a synthetic import of 6000 elements it takes 10 s instead of 55 s.
 Then it compares these with the objects in the target collection by surface.
 Each object stores its surface in the custom property `odv_surface`, so the match does not depend on the object's name: when the name is already taken elsewhere in the file, Blender names the object `Paint - Sand Beige.001`, and it is still updated in place.
 Objects from earlier versions, without the property, are matched by their name without the `.001` suffix.
@@ -89,4 +89,5 @@ Pass indices are what the *Object Index* and *Material Index* passes use for mas
 - Object transforms are applied: the geometry sits in world coordinates and every object's transform is reset.
 - The offset is applied after the import, and Blender stores coordinates in single precision: a model exported far from the origin is already rounded on import, to steps of about 0.06 mm at 1 km, 1 mm at 10 km and 6 cm at 650 km (Hungarian national grid coordinates). The offset avoids further trouble in Blender (jittering viewport, clean-up and modifiers at large coordinates) but cannot restore that precision; for a model kilometres away, export from Archicad relative to a project origin near the building.
 - With *Check before update*, the import happens before the dialog opens: on a large model the dialog takes as long to appear as the import takes.
+- Loose vertices and edges (not part of a face) in the FBX are dropped when the import is regrouped, as are faces without a material.
 - *Merge by distance* also welds separate elements of the same surface where they touch. Where two elements share a face (a block standing on a block of the same surface), the hidden contact faces stay inside the mesh and the edges around them become non-manifold, which can trouble Bevel and smooth shading at that joint.
