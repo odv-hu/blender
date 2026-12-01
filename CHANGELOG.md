@@ -11,6 +11,10 @@ Versions follow semantic versioning; tags are `vX.Y.Z` on `main` (see `docs/RELE
 - Archicad FBX Updater: an *Offset* per target collection, added to the FBX coordinates on every update, to bring a model far from the origin close to it or to place versions next to each other. A changed offset moves the model by the difference (*Move model*, or at the next update), so it never jumps; *Copy from* takes another collection's offset (#11).
 - Post-production output: *Edge mask* extra pass. *Set up output* adds a Bevel-based AOV to every material (Cycles only) without changing the beauty; the PSD gets a hidden Multiply layer `edge`, white with darker edges, stretched per image (#27).
 
+### Changed
+
+- Post-production output: the layered PSD's merged composite is RLE-compressed instead of stored uncompressed, which makes the PSD smaller, most of all where the render has flat or transparent areas (#24).
+
 ## 0.0.7 (2026-11-15)
 
 ### Fixed
