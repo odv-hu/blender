@@ -27,12 +27,13 @@ Their settings are not needed: materials are set up in Blender.
 | **FBX** | The exported file. |
 | **Target** | The collection that holds the model in the scene, `ARCHICAD MODEL` by default. Created on the first update if it is missing; the panel warns while it is missing, because an update then adds every surface as new. |
 | **Temp** | A working collection for the import, `__TEMP_FBX__` by default. It is emptied after each update; don't render it. |
+| **Check before update** | Import first and show what the update will change in a dialog; the scene changes only on *Update*. On by default. |
 | **Clear missing objects** | Empty the geometry of objects that are no longer in the FBX. The objects themselves are kept. When off, they are left as they are. |
 | **Auto pass index for new** | Give each new object the lowest pass index not yet used in the target collection. |
 | **Merge by distance** | Weld vertices closer than the distance (0.1 mm by default) and remove faces without area. Off by default. |
 | **Smooth by angle** | Shade smooth, with edges sharp where faces meet at more than the angle (30° by default). Off by default. |
 
-*Target* and *Temp* are in the *Collections* sub-panel, closed by default.
+*Target* and *Temp* are in the *Collections* sub-panel, the target's offset in the *Offset* sub-panel; both are closed by default.
 *Update model from FBX* stays greyed out until an FBX file is selected.
 Every field and button explains itself in its tooltip.
 
@@ -44,6 +45,13 @@ Objects from earlier versions, without the property, are matched by their name w
 - **in the scene and in the FBX:** the geometry is replaced inside the existing object, so its materials, pass index, modifiers and custom properties stay. Faces assigned in Blender to another material slot of the object keep that slot as long as they don't move; new or moved faces get the first slot;
 - **new in the FBX:** the object is added to the target collection;
 - **no longer in the FBX:** the object is emptied, if *Clear missing objects* is on. It keeps its materials, and gets its geometry back when the surface returns.
+
+With **Check before update** on, the import and the comparison happen first and a dialog shows the result before anything in the target changes:
+the FBX and the target collection (marked *new collection* if the update will create it), the number of updated, new and missing surfaces, the offset and any move still to make, the clean-up options that are on, and the warnings below.
+A list names every surface: new ones first, then the missing ones (*emptied*, *left as it is* when *Clear missing objects* is off, or *already empty*), then the updated ones; the filter at its bottom finds a surface by name.
+**Update** applies exactly what the dialog lists, from the import already made; **Cancel** (or Esc) throws the import away and leaves the scene as it was, removing the materials the import created.
+With the option off, the button updates straight away, as before.
+Called from a script (`bpy.ops.odv.ac_update_from_fbx()`), the operator never asks.
 
 If several objects in the target stand for the same surface (left over from earlier versions), the one with geometry is updated and the others are left as they are; the status bar counts them as *duplicates left*, and they can be deleted.
 If new surfaces already have objects in another collection, the update warns: the *Target* is probably not the collection that holds the model.
@@ -58,6 +66,17 @@ Materials that arrive as duplicates (`Wood.001`) are pointed at the existing mat
 The result is shown in the status bar, and the matched, new and missing names are printed to the system console.
 The update can be undone with Ctrl+Z.
 
+### Offset
+
+Each target collection has its own **Offset**, added to the FBX coordinates on every update into it.
+Use it to bring a model whose Archicad origin is far from the building close to Blender's origin, or to place several collections from Archicad, such as versions of a design, next to each other.
+The offset is stored on the collection, so switching *Target* to another collection shows that collection's offset.
+
+**Copy from** sets the target's offset to another collection's, for the shift that versions of one project share; add the placement offset on top.
+Changing the offset does not move the model at once: the panel shows the move still to make, and **Move model** makes it, or the next update does, before it compares the old geometry with the new.
+Either way the model never jumps: the collection keeps the offset its geometry has, and moves it by the difference.
+The move takes everything directly in the target collection with it except cameras and lights: the updater's objects by their geometry, other objects (an empty, a transformed object) by their transform.
+
 **Assign pass indices** numbers every object in the target collection from 1 upwards, in name order, and gives the object's materials the same index.
 This overwrites existing pass indices.
 Pass indices are what the *Object Index* and *Material Index* passes use for masks in compositing.
@@ -68,4 +87,6 @@ Pass indices are what the *Object Index* and *Material Index* passes use for mas
 - Faces kept in another material slot are found by position: a face whose centre lies within 1 mm of an old face facing the same way keeps that face's slot. Faces that move go back to the first slot, and stay there when they move back.
 - An object split off a surface by hand (`Paint - Light Gray (parts)`) is not a surface of the FBX: it counts as missing and is emptied, while its faces come back in the surface object (#39).
 - Object transforms are applied: the geometry sits in world coordinates and every object's transform is reset.
+- The offset is applied after the import, and Blender stores coordinates in single precision: a model exported far from the origin is already rounded on import, to steps of about 0.06 mm at 1 km, 1 mm at 10 km and 6 cm at 650 km (Hungarian national grid coordinates). The offset avoids further trouble in Blender (jittering viewport, clean-up and modifiers at large coordinates) but cannot restore that precision; for a model kilometres away, export from Archicad relative to a project origin near the building.
+- With *Check before update*, the import happens before the dialog opens: on a large model the dialog takes as long to appear as the import takes.
 - *Merge by distance* also welds separate elements of the same surface where they touch. Where two elements share a face (a block standing on a block of the same surface), the hidden contact faces stay inside the mesh and the edges around them become non-manifold, which can trouble Bevel and smooth shading at that joint.

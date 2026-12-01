@@ -4,14 +4,22 @@ Groups the import by surface (material) and keeps the Blender-side materials,
 pass indices, modifiers and custom properties of existing objects.
 Objects are matched by the surface they stand for, stored on the object, not by
 their name, which Blender suffixes when the name is taken elsewhere (#37).
+
+An update runs in two steps (#7): `prepare()` imports the FBX into the temp
+collection and works out what would change, without touching the target;
+`apply()` makes the change, or `discard()` throws the import away. Invoked from
+the panel, the operator shows the result of `prepare()` in a dialog between
+the two. Each target collection can carry an offset added to the model's
+coordinates on every update (#11).
 """
 
+import os
 import re
 from math import radians
 
 import bmesh
 import bpy
-from mathutils import Matrix
+from mathutils import Matrix, Vector
 from mathutils.bvhtree import BVHTree
 
 
@@ -346,8 +354,9 @@ def next_free_pass_index(collection):
 
 def surfaces_outside(surfaces, target, temp):
     """{surface: collection name} for the given surfaces that have objects outside
-    the target and temp collections, anywhere in the file (#37)."""
-    skip = set(target.objects) | set(temp.objects)
+    the target and temp collections, anywhere in the file (#37). `target` may be
+    None (not created yet)."""
+    skip = set(temp.objects) | (set(target.objects) if target is not None else set())
     found = {}
     for obj in bpy.data.objects:
         if obj.type != 'MESH' or obj in skip or not obj.users_collection:
@@ -359,14 +368,379 @@ def surfaces_outside(surfaces, target, temp):
 
 
 # ---------------------------------------------------------------------------
-# operator
+# model offset per target collection (#11)
+# ---------------------------------------------------------------------------
+#
+# `Collection.odv_offset` is added to the FBX coordinates on every update.
+# `Collection.odv_offset_applied` is the offset the geometry in the collection
+# currently has; when the two differ, the model is moved by the difference
+# (by *Move model* or at the start of the next update), so it never jumps.
+
+OFFSET_EPSILON = 1e-7
+
+
+def offset_of(col):
+    return Vector(col.odv_offset) if col is not None else Vector((0.0, 0.0, 0.0))
+
+
+def offset_delta(col):
+    """The move still to be made: offset minus the offset the geometry has."""
+    if col is None:
+        return Vector((0.0, 0.0, 0.0))
+    return Vector(col.odv_offset) - Vector(col.odv_offset_applied)
+
+
+def offset_pending(col):
+    return offset_delta(col).length > OFFSET_EPSILON
+
+
+def is_identity(matrix):
+    ident = Matrix.Identity(4)
+    return all(abs(matrix[i][j] - ident[i][j]) < 1e-9 for i in range(4) for j in range(4))
+
+
+def move_collection(col, delta):
+    """Move what is directly in `col` by `delta`, cameras and lights excepted.
+
+    The updater's objects sit at the identity with the geometry in the mesh, so
+    their meshes are moved; any other object (a mesh shared with other objects,
+    a transformed object, an empty) is moved by its transform. Children of an
+    object that is moved go with their parent.
+    """
+    shift = Matrix.Translation(delta)
+    members = set(col.objects)
+    moved_meshes = set()
+    for obj in col.objects:
+        if obj.type in {'CAMERA', 'LIGHT'}:
+            continue
+        if obj.parent is not None and obj.parent in members:
+            continue
+        data = obj.data
+        if (obj.type == 'MESH' and data is not None and data.users == 1
+                and obj.parent is None and is_identity(obj.matrix_world)):
+            if data not in moved_meshes:
+                data.transform(shift)
+                data.update()
+                moved_meshes.add(data)
+        else:
+            obj.matrix_world = shift @ obj.matrix_world
+
+
+def sync_offset(col):
+    """Move the model in `col` to its offset. Returns the move made (a Vector)."""
+    delta = offset_delta(col)
+    if delta.length <= OFFSET_EPSILON:
+        return Vector((0.0, 0.0, 0.0))
+    move_collection(col, delta)
+    col.odv_offset_applied = col.odv_offset
+    return delta
+
+
+def format_vector(v):
+    def num(x):
+        text = f"{x:.3f}".rstrip("0").rstrip(".")
+        return "0" if text in ("-0", "") else text
+    return f"{num(v[0])}, {num(v[1])}, {num(v[2])} m"
+
+
+# ---------------------------------------------------------------------------
+# prepare, apply, discard (#7)
+# ---------------------------------------------------------------------------
+
+class UpdatePlan:
+    """What an update from one FBX would do. Made by prepare(); the import waits
+    in the temp collection until apply() or discard()."""
+
+    def __init__(self):
+        self.key = None            # settings it was prepared with, see settings_key()
+        self.path = ""
+        self.target = None         # None: the target collection does not exist yet
+        self.target_name = ""
+        self.temp = None
+        self.incoming = {}         # {surface: imported object in temp}
+        self.existing = {}         # {surface: object in the target}
+        self.duplicates = []
+        self.matched = set()
+        self.added = set()
+        self.gone = set()
+        self.elsewhere = {}        # {new surface: collection outside the target}
+        self.offset = Vector((0.0, 0.0, 0.0))
+        self.offset_move = Vector((0.0, 0.0, 0.0))
+        self.data_before = {}      # {kind: names of datablocks before the import}
+
+
+# in this order: a mesh holds its materials, a material its images
+DATA_KINDS = ("meshes", "materials", "images")
+
+
+def settings_key(scene):
+    """The settings that shape the import; a prepared plan is only applied with these unchanged."""
+    target = bpy.data.collections.get(scene.ac_target_collection)
+    return (
+        bpy.path.abspath(scene.ac_fbx_path),
+        scene.ac_target_collection,
+        scene.ac_temp_collection,
+        scene.ac_merge_by_distance, round(scene.ac_merge_distance, 9),
+        scene.ac_smooth_by_angle, round(scene.ac_smooth_angle, 9),
+        tuple(round(x, 9) for x in offset_of(target)),
+    )
+
+
+def prepare(scene, report=None):
+    """Import the FBX into the temp collection and work out the update.
+
+    Changes nothing in the target collection. Returns an UpdatePlan, or None
+    (with an error reported) when there is nothing to import.
+    """
+    report = report or (lambda level, text: print(f"[AC Updater] {text}"))
+    path = bpy.path.abspath(scene.ac_fbx_path)
+    if not path:
+        report({'ERROR'}, "No FBX file selected")
+        return None
+    if not os.path.isfile(path):
+        report({'ERROR'}, f"FBX not found: {os.path.basename(path) or path}")
+        return None
+
+    plan = UpdatePlan()
+    plan.key = settings_key(scene)
+    plan.path = path
+    plan.target_name = scene.ac_target_collection
+    plan.target = bpy.data.collections.get(scene.ac_target_collection)
+    plan.temp = temp = get_or_create_collection(scene.ac_temp_collection)
+    purge_collection(temp)
+    # by name: a freed datablock's address can be reused by a new one
+    plan.data_before = {kind: {d.name_full for d in getattr(bpy.data, kind)} for kind in DATA_KINDS}
+
+    imported = import_fbx(path)
+    for obj in imported:
+        move_exclusively(obj, temp)
+
+    dedupe_materials(imported)
+    incoming = bucket_by_material(imported, temp)
+    plan.offset = offset_of(plan.target)
+    plan.offset_move = offset_delta(plan.target)
+    if plan.offset.length > OFFSET_EPSILON:
+        shift = Matrix.Translation(plan.offset)
+        for obj in incoming.values():
+            obj.data.transform(shift)
+    clean_up(incoming.values(), scene)
+    plan.incoming = incoming
+
+    if plan.target is not None:
+        plan.existing, plan.duplicates = objects_by_surface(plan.target.objects)
+    plan.matched = set(plan.existing) & set(incoming)
+    plan.added = set(incoming) - set(plan.existing)
+    plan.gone = set(plan.existing) - set(incoming)
+    # surfaces that already have objects outside the target: usually a wrong Target
+    plan.elsewhere = surfaces_outside(plan.added, plan.target, temp)
+    return plan
+
+
+def plan_valid(plan, scene):
+    """True if the plan's objects still exist (an undo removes them) and the
+    settings are the ones it was prepared with."""
+    if plan is None or plan.key != settings_key(scene):
+        return False
+    try:
+        plan.temp.name
+        if plan.target is not None:
+            plan.target.name
+        for obj in plan.incoming.values():
+            if obj.name not in plan.temp.objects:
+                return False
+        for obj in list(plan.existing.values()) + plan.duplicates:
+            obj.name
+    except ReferenceError:
+        return False
+    if plan.target is None and bpy.data.collections.get(plan.target_name) is not None:
+        return False
+    return True
+
+
+def remove_new_orphans(plan):
+    """Remove datablocks the import created that nothing uses any more. Meshes
+    first: an unused mesh still counts as a user of its materials."""
+    for kind in DATA_KINDS:
+        before = plan.data_before.get(kind, set())
+        data = getattr(bpy.data, kind)
+        for block in list(data):
+            if block.users == 0 and block.name_full not in before:
+                data.remove(block)
+
+
+def discard(plan):
+    """Throw a prepared import away; the scene is left as it was before prepare()."""
+    if plan is None:
+        return
+    try:
+        purge_collection(plan.temp)
+    except ReferenceError:
+        pass
+    remove_new_orphans(plan)
+    purge_orphan_dupe_materials()
+
+
+def apply(plan, scene):
+    """Make the update worked out by prepare(). Returns {'carried', 'moved', 'target_created'}."""
+    target_created = plan.target is None
+    target = plan.target or get_or_create_collection(plan.target_name)
+    if target_created:
+        target.odv_offset_applied = target.odv_offset
+        moved = Vector((0.0, 0.0, 0.0))
+    else:
+        moved = sync_offset(target)   # existing geometry to the offset the import has
+
+    carried = {}
+    for name in plan.matched:
+        obj = plan.existing[name]
+        n = swap_geometry(obj, plan.incoming[name])
+        obj[SURFACE_KEY] = name
+        if n:
+            carried[obj.name] = n
+
+    for name in plan.added:
+        obj = plan.incoming[name]
+        obj[SURFACE_KEY] = name
+        move_exclusively(obj, target)
+        if scene.ac_autoindex:
+            obj.pass_index = next_free_pass_index(target)
+
+    if scene.ac_clear_missing:
+        for name in plan.gone:
+            clear_geometry(plan.existing[name])
+
+    purge_collection(plan.temp)
+    purge_orphan_dupe_materials()
+    return {"carried": carried, "moved": moved, "target_created": target_created}
+
+
+def report_result(report, plan, result):
+    summary = f"updated {len(plan.matched)} | new {len(plan.added)} | missing {len(plan.gone)}"
+    if plan.duplicates:
+        summary += f" | duplicates left {len(plan.duplicates)}"
+    if result["moved"].length > OFFSET_EPSILON:
+        summary += f" | model moved by {format_vector(result['moved'])}"
+    report({'INFO'}, summary)
+    if plan.elsewhere:
+        where = sorted(set(plan.elsewhere.values()))
+        report(
+            {'WARNING'},
+            f"{len(plan.elsewhere)} new surfaces already have objects in {', '.join(where[:3])}"
+            f"{' …' if len(where) > 3 else ''}: is Target '{plan.target_name}' the model's collection?")
+    elif result["target_created"] and plan.incoming:
+        report({'INFO'}, f"created collection '{plan.target_name}'")
+    print(f"[AC Updater] matched: {sorted(plan.matched)}")
+    print(f"[AC Updater] new:     {sorted(plan.added)}")
+    print(f"[AC Updater] missing: {sorted(plan.gone)}")
+    if result["carried"]:
+        print(f"[AC Updater] faces kept in another slot: {dict(sorted(result['carried'].items()))}")
+    if plan.duplicates:
+        print(f"[AC Updater] duplicates left as they are: {sorted(o.name for o in plan.duplicates)}")
+    if plan.elsewhere:
+        print(f"[AC Updater] new surfaces with objects outside the target: {dict(sorted(plan.elsewhere.items()))}")
+
+
+# ---------------------------------------------------------------------------
+# check dialog: the list of surfaces (#7)
+# ---------------------------------------------------------------------------
+
+# The plan between the operator's invoke() (import, dialog) and execute() or cancel().
+_pending = None
+
+STATE_ICONS = {'NEW': 'ADD', 'MISSING': 'REMOVE', 'MATCHED': 'CHECKMARK'}
+
+
+class ODV_PG_ac_check_item(bpy.types.PropertyGroup):
+    state: bpy.props.EnumProperty(
+        items=[('NEW', "New", ""), ('MISSING', "Missing", ""), ('MATCHED', "Updated", "")])
+    note: bpy.props.StringProperty()
+
+
+class ODV_UL_ac_check(bpy.types.UIList):
+    """Surfaces of a checked update: new, then missing, then updated."""
+
+    def draw_item(self, context, layout, data, item, icon, active_data, active_propname, index=0):
+        row = layout.row()
+        row.label(text=item.name, icon=STATE_ICONS.get(item.state, 'DOT'))
+        sub = row.row()
+        sub.alignment = 'RIGHT'
+        sub.label(text=item.note)
+
+
+def check_items(plan, scene):
+    """[(surface, state, note)] in the order the dialog lists them."""
+    items = [(name, 'NEW', "new") for name in sorted(plan.added)]
+    for name in sorted(plan.gone):
+        obj = plan.existing[name]
+        if not (obj.data and len(obj.data.polygons)):
+            note = "already empty"
+        elif scene.ac_clear_missing:
+            note = "emptied"
+        else:
+            note = "left as it is"
+        items.append((name, 'MISSING', note))
+    items += [(name, 'MATCHED', "updated") for name in sorted(plan.matched)]
+    return items
+
+
+def fill_check_list(wm, plan, scene):
+    wm.odv_ac_check.clear()
+    for name, state, note in check_items(plan, scene):
+        item = wm.odv_ac_check.add()
+        item.name, item.state, item.note = name, state, note
+    wm.odv_ac_check_index = 0
+
+
+def clear_check_list(wm):
+    if wm is not None:
+        wm.odv_ac_check.clear()
+
+
+def draw_check(layout, plan, scene, wm):
+    col = layout.column(align=True)
+    col.label(text=f"From  {os.path.basename(plan.path)}", icon='FILE')
+    into = plan.target_name + ("  (new collection)" if plan.target is None else "")
+    col.label(text=f"Into  {into}", icon='OUTLINER_COLLECTION')
+
+    col = layout.column(align=True)
+    col.label(text=f"{len(plan.matched)} updated  ·  {len(plan.added)} new  ·  {len(plan.gone)} missing")
+    if plan.gone and not scene.ac_clear_missing:
+        col.label(text="Missing objects are left as they are (Clear missing objects is off)", icon='INFO')
+    if plan.duplicates:
+        col.label(text=f"{len(plan.duplicates)} duplicates in the target are left as they are", icon='INFO')
+    if plan.offset.length > OFFSET_EPSILON or plan.offset_move.length > OFFSET_EPSILON:
+        col.label(text=f"Offset  {format_vector(plan.offset)}", icon='ORIENTATION_GLOBAL')
+        if plan.offset_move.length > OFFSET_EPSILON:
+            col.label(text=f"The model is first moved by {format_vector(plan.offset_move)}", icon='INFO')
+    cleanup = [n for n, on in (("merge by distance", scene.ac_merge_by_distance),
+                               ("smooth by angle", scene.ac_smooth_by_angle)) if on]
+    if cleanup:
+        col.label(text="Clean-up: " + ", ".join(cleanup), icon='BRUSH_DATA')
+
+    if not plan.incoming:
+        layout.label(text="The FBX has no meshes with materials: nothing to update", icon='ERROR')
+    if plan.elsewhere:
+        box = layout.box().column(align=True)
+        where = sorted(set(plan.elsewhere.values()))
+        box.label(text=f"{len(plan.elsewhere)} new surfaces already have objects in "
+                       f"{', '.join(where[:3])}{' …' if len(where) > 3 else ''}", icon='ERROR')
+        box.label(text=f"Is '{plan.target_name}' the collection that holds the model?")
+
+    if len(wm.odv_ac_check):
+        layout.template_list("ODV_UL_ac_check", "", wm, "odv_ac_check", wm, "odv_ac_check_index",
+                             rows=min(10, max(3, len(wm.odv_ac_check))))
+
+
+# ---------------------------------------------------------------------------
+# operators
 # ---------------------------------------------------------------------------
 
 class ODV_OT_ac_update_from_fbx(bpy.types.Operator):
     bl_idname = "odv.ac_update_from_fbx"
     bl_label = "Update model from FBX"
     bl_description = ("Import the FBX and update the objects in the target collection, "
-                      "keeping their materials, pass indices, modifiers and custom properties")
+                      "keeping their materials, pass indices, modifiers and custom properties. "
+                      "With Check before update on, shows what will change and asks first")
     bl_options = {'REGISTER', 'UNDO'}
 
     @classmethod
@@ -376,78 +750,104 @@ class ODV_OT_ac_update_from_fbx(bpy.types.Operator):
             return False
         return True
 
-    def execute(self, context):
-        s = context.scene
-        path = bpy.path.abspath(s.ac_fbx_path)
-        if not path:
-            self.report({'ERROR'}, "No FBX file selected")
+    def invoke(self, context, event):
+        global _pending
+        scene = context.scene
+        if not scene.ac_confirm_update:
+            return self.execute(context)
+        discard(_pending)
+        _pending = prepare(scene, self.report)
+        if _pending is None:
             return {'CANCELLED'}
+        fill_check_list(context.window_manager, _pending, scene)
+        return context.window_manager.invoke_props_dialog(
+            self, width=460, title="Update model from FBX", confirm_text="Update")
 
-        target_created = bpy.data.collections.get(s.ac_target_collection) is None
-        target = get_or_create_collection(s.ac_target_collection)
-        temp = get_or_create_collection(s.ac_temp_collection)
-        purge_collection(temp)
+    def draw(self, context):
+        if _pending is None:
+            self.layout.label(text="Nothing prepared")
+            return
+        draw_check(self.layout, _pending, context.scene, context.window_manager)
 
-        imported = import_fbx(path)
-        for obj in imported:
-            move_exclusively(obj, temp)
+    def cancel(self, context):
+        global _pending
+        discard(_pending)
+        _pending = None
+        clear_check_list(context.window_manager)
 
-        dedupe_materials(imported)
-        incoming = bucket_by_material(imported, temp)
-        clean_up(incoming.values(), s)
+    def execute(self, context):
+        global _pending
+        scene = context.scene
+        plan, _pending = _pending, None
+        clear_check_list(context.window_manager)
+        if not plan_valid(plan, scene):
+            if plan is not None:
+                discard(plan)
+            plan = prepare(scene, self.report)
+            if plan is None:
+                return {'CANCELLED'}
+        result = apply(plan, scene)
+        report_result(self.report, plan, result)
+        return {'FINISHED'}
 
-        existing, duplicates = objects_by_surface(target.objects)
 
-        matched = set(existing) & set(incoming)
-        added = set(incoming) - set(existing)
-        gone = set(existing) - set(incoming)
+class ODV_OT_ac_apply_offset(bpy.types.Operator):
+    bl_idname = "odv.ac_apply_offset"
+    bl_label = "Move model"
+    bl_description = ("Move the model in the target collection to its offset now, "
+                      "instead of at the next update")
+    bl_options = {'REGISTER', 'UNDO'}
 
-        # surfaces that already have objects outside the target: usually a wrong Target
-        elsewhere = surfaces_outside(added, target, temp)
+    @classmethod
+    def poll(cls, context):
+        target = bpy.data.collections.get(context.scene.ac_target_collection)
+        return target is not None and offset_pending(target)
 
-        carried = {}
-        for name in matched:
-            obj = existing[name]
-            n = swap_geometry(obj, incoming[name])
-            obj[SURFACE_KEY] = name
-            if n:
-                carried[obj.name] = n
+    def execute(self, context):
+        target = bpy.data.collections.get(context.scene.ac_target_collection)
+        moved = sync_offset(target)
+        self.report({'INFO'}, f"model moved by {format_vector(moved)}")
+        return {'FINISHED'}
 
-        for name in added:
-            obj = incoming[name]
-            obj[SURFACE_KEY] = name
-            move_exclusively(obj, target)
-            if s.ac_autoindex:
-                obj.pass_index = next_free_pass_index(target)
 
-        if s.ac_clear_missing:
-            for name in gone:
-                clear_geometry(existing[name])
+_copy_offset_items = []   # kept alive: Blender does not copy the strings of dynamic enum items
 
-        purge_collection(temp)
-        purge_orphan_dupe_materials()
 
-        summary = f"updated {len(matched)} | new {len(added)} | missing {len(gone)}"
-        if duplicates:
-            summary += f" | duplicates left {len(duplicates)}"
-        self.report({'INFO'}, summary)
-        if elsewhere:
-            where = sorted(set(elsewhere.values()))
-            self.report(
-                {'WARNING'},
-                f"{len(elsewhere)} new surfaces already have objects in {', '.join(where[:3])}"
-                f"{' …' if len(where) > 3 else ''}: is Target '{target.name}' the model's collection?")
-        elif target_created and incoming:
-            self.report({'INFO'}, f"created collection '{target.name}'")
-        print(f"[AC Updater] matched: {sorted(matched)}")
-        print(f"[AC Updater] new:     {sorted(added)}")
-        print(f"[AC Updater] missing: {sorted(gone)}")
-        if carried:
-            print(f"[AC Updater] faces kept in another slot: {dict(sorted(carried.items()))}")
-        if duplicates:
-            print(f"[AC Updater] duplicates left as they are: {sorted(o.name for o in duplicates)}")
-        if elsewhere:
-            print(f"[AC Updater] new surfaces with objects outside the target: {dict(sorted(elsewhere.items()))}")
+def copy_offset_sources(self, context):
+    target_name = context.scene.ac_target_collection if context else ""
+    _copy_offset_items.clear()
+    for col in sorted(bpy.data.collections, key=lambda c: c.name):
+        if col.name == target_name or not col.is_property_set("odv_offset"):
+            continue
+        _copy_offset_items.append(
+            (col.name, col.name, f"Offset {format_vector(col.odv_offset)}"))
+    if not _copy_offset_items:
+        _copy_offset_items.append(('NONE', "No other collection has an offset", ""))
+    return _copy_offset_items
+
+
+class ODV_OT_ac_copy_offset(bpy.types.Operator):
+    bl_idname = "odv.ac_copy_offset"
+    bl_label = "Copy offset from"
+    bl_description = ("Set the target collection's offset to another collection's, "
+                      "for example the shared shift of a far-from-origin project")
+    bl_options = {'REGISTER', 'UNDO'}
+    bl_property = "source"
+
+    source: bpy.props.EnumProperty(name="Collection", items=copy_offset_sources)
+
+    @classmethod
+    def poll(cls, context):
+        return bpy.data.collections.get(context.scene.ac_target_collection) is not None
+
+    def execute(self, context):
+        target = bpy.data.collections.get(context.scene.ac_target_collection)
+        source = bpy.data.collections.get(self.source)
+        if source is None:
+            return {'CANCELLED'}
+        target.odv_offset = source.odv_offset
+        self.report({'INFO'}, f"offset {format_vector(target.odv_offset)} from '{source.name}'"
+                              + ("; Move model or update to apply it" if offset_pending(target) else ""))
         return {'FINISHED'}
 
 
@@ -488,6 +888,7 @@ class ODV_PT_ac_fbx_updater(bpy.types.Panel):
 
         box = layout.box()
         box.label(text="Options")
+        box.prop(s, "ac_confirm_update")
         box.prop(s, "ac_clear_missing")
         box.prop(s, "ac_autoindex")
 
@@ -504,9 +905,37 @@ class ODV_PT_ac_fbx_updater(bpy.types.Panel):
         sub.active = s.ac_smooth_by_angle
         sub.prop(s, "ac_smooth_angle", text="")
 
+        target = bpy.data.collections.get(s.ac_target_collection)
+        if target is not None and offset_pending(target):
+            layout.label(text="Offset changed: the model moves at the next update", icon='INFO')
+
         col = layout.column()
         col.operator("odv.ac_update_from_fbx", icon='FILE_REFRESH')
         col.operator("odv.ac_reindex", icon='MATERIAL')
+
+
+class ODV_PT_ac_fbx_updater_offset(bpy.types.Panel):
+    """The target collection's offset (#11); rarely changed, so closed by default."""
+    bl_label = "Offset"
+    bl_space_type = 'VIEW_3D'
+    bl_region_type = 'UI'
+    bl_category = "odv"
+    bl_parent_id = "ODV_PT_ac_fbx_updater"
+    bl_options = {'DEFAULT_CLOSED'}
+
+    def draw(self, context):
+        layout = self.layout
+        target = bpy.data.collections.get(context.scene.ac_target_collection)
+        if target is None:
+            layout.label(text="Set after the first update creates the target", icon='INFO')
+            return
+        col = layout.column()
+        col.prop(target, "odv_offset", text=f"{target.name}")
+        row = layout.row(align=True)
+        row.operator_menu_enum("odv.ac_copy_offset", "source", text="Copy from", icon='COPYDOWN')
+        row.operator("odv.ac_apply_offset", icon='ORIENTATION_GLOBAL')
+        if offset_pending(target):
+            layout.label(text=f"To move: {format_vector(offset_delta(target))}", icon='INFO')
 
 
 class ODV_PT_ac_fbx_updater_collections(bpy.types.Panel):
@@ -528,9 +957,14 @@ class ODV_PT_ac_fbx_updater_collections(bpy.types.Panel):
 # ---------------------------------------------------------------------------
 
 classes = (
+    ODV_PG_ac_check_item,
+    ODV_UL_ac_check,
     ODV_OT_ac_update_from_fbx,
+    ODV_OT_ac_apply_offset,
+    ODV_OT_ac_copy_offset,
     ODV_OT_ac_reindex,
     ODV_PT_ac_fbx_updater,
+    ODV_PT_ac_fbx_updater_offset,
     ODV_PT_ac_fbx_updater_collections,
 )
 
@@ -567,13 +1001,34 @@ def register():
         name="Angle", default=radians(30.0), min=0.0, max=radians(180.0),
         subtype='ANGLE',
         description="Edges between faces meeting at more than this angle stay sharp")
+    bpy.types.Scene.ac_confirm_update = bpy.props.BoolProperty(
+        name="Check before update", default=True,
+        description=("Import first and show what the update will change (updated, new and missing surfaces); "
+                     "the scene changes only when you confirm"))
+    bpy.types.Collection.odv_offset = bpy.props.FloatVectorProperty(
+        name="Offset", size=3, subtype='TRANSLATION', unit='LENGTH',
+        description=("Added to the FBX coordinates on every update into this collection: "
+                     "to bring a model far from the origin close to it, or to place versions next to each other"))
+    bpy.types.Collection.odv_offset_applied = bpy.props.FloatVectorProperty(
+        name="Offset applied", size=3, subtype='TRANSLATION', unit='LENGTH', options={'HIDDEN'},
+        description="The offset the model in this collection has now")
     for c in classes:
         bpy.utils.register_class(c)
+    bpy.types.WindowManager.odv_ac_check = bpy.props.CollectionProperty(type=ODV_PG_ac_check_item)
+    bpy.types.WindowManager.odv_ac_check_index = bpy.props.IntProperty()
 
 
 def unregister():
+    global _pending
+    discard(_pending)
+    _pending = None
+    del bpy.types.WindowManager.odv_ac_check
+    del bpy.types.WindowManager.odv_ac_check_index
     for c in reversed(classes):
         bpy.utils.unregister_class(c)
+    del bpy.types.Scene.ac_confirm_update
+    del bpy.types.Collection.odv_offset
+    del bpy.types.Collection.odv_offset_applied
     del bpy.types.Scene.ac_fbx_path
     del bpy.types.Scene.ac_target_collection
     del bpy.types.Scene.ac_temp_collection
