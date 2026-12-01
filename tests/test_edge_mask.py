@@ -19,9 +19,10 @@ along an edge); *Custom AOVs* does not deliver the edge AOV a second time;
 the status line asks for *Set up* when a material lacks the nodes or the width
 changed; *Assign material IDs* leaves the edge nodes alone; unticking removes
 the AOV, the node and the nodes, but keeps the nodes while another scene has
-the edge mask ticked.
-Not covered: EEVEE (the Bevel node is Cycles-only, the mask stays flat), the
-interactive Blender, the PSD opened in an image editor, a real project.
+the edge mask ticked; on EEVEE (whose materials ignore the Bevel node) a ticked
+edge mask is skipped with a note and its nodes are removed (#36).
+Not covered: the interactive Blender, the PSD opened in an image editor, a real
+project.
 It never opens or saves a .blend. Exit code 1 if a check fails.
 """
 import os
@@ -267,6 +268,19 @@ check(not any(n.name.startswith("odv_edge") for m in bpy.data.materials for n in
 after = beauty(render("removed"))
 d = int(np.abs(after - plain).max())
 check(d == 0, f"beauty pixel-identical after removing the nodes (max difference {d})")
+
+# --- 7. EEVEE: skipped, nodes removed ---------------------------------------------
+s.pass_edge = True
+bpy.ops.odv.post_setup()
+check(all(tagged(m) for m in mats), "Cycles again: nodes back")
+r.engine = 'BLENDER_EEVEE'
+check("edge" in po.unsupported(scene) and "edge" not in po.pass_roles(vl, s)[po.AIDS_NODE],
+      "EEVEE: edge mask unsupported, no edge item")
+level, message = po.setup(scene, vl)
+check("Skipped on EEVEE: edge mask" in message, f"EEVEE: set-up says it skipped the edge mask: {message}")
+check(not any(tagged(m) for m in bpy.data.materials) and vl.aovs.get(edge.AOV_NAME) is None,
+      "EEVEE: nodes and AOV removed")
+r.engine = 'CYCLES'
 
 odv_tools.unregister()
 print(f"\n{'all checks passed' if not FAILED else str(len(FAILED)) + ' failed'}")

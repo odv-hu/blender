@@ -480,7 +480,8 @@ check(po.psd.read_summary(stem + ".psd")["layers"] == [("beauty", True, "norm"),
 # what EEVEE renders, reflection is glossy direct x colour, nothing is denoised, and the
 # set-up message names what was skipped.
 r.engine = 'BLENDER_EEVEE'
-check(po.unsupported(scene) == {"lightgroups", "refraction"}, "EEVEE: light groups and refraction unsupported")
+check(po.unsupported(scene) == {"lightgroups", "refraction", "edge"},
+      "EEVEE: light groups, refraction and the edge mask unsupported")
 check(bpy.ops.odv.post_preset(preset='FULL') == {'FINISHED'}
       and [k for k in po.PASSES if getattr(s, "pass_" + k)] == ["mist", "ao", "reflection", "emission", "aovs"],
       "EEVEE: Full ticks mist, AO, reflection, emission and custom AOVs only")
