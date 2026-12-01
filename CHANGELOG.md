@@ -16,6 +16,10 @@ Versions follow semantic versioning; tags are `vX.Y.Z` on `main` (see `docs/RELE
 - Post-production output: the layered PSD's merged composite is RLE-compressed instead of stored uncompressed, which makes the PSD smaller, most of all where the render has flat or transparent areas (#24).
 - Post-production output: an F12 render saved with *Save F12 renders* replaces Photographer's `$camera` token in the output path with the active camera's name, so F12 and Photographer's render queue name a camera's files the same way, and an F12 render of one camera no longer overwrites another's (#31). The panel's *Saves to:* line shows the replaced name.
 
+### Fixed
+
+- Post-production output: *Extra passes › Full* (or *Reflection*) stopped *Set up output* with an error on an EEVEE scene, because the extra passes assumed Cycles' passes (#36). On EEVEE, reflection is now built from glossy direct × glossy colour, light groups and refraction are greyed out and skipped with a note, nothing is denoised, and a photo match gets no shadow layer, with a note that it needs Cycles. A pass whose output the Render Layers node does not offer is left out and named instead of stopping *Set up*.
+
 ## 0.0.7 (2026-11-15)
 
 ### Fixed
