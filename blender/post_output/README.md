@@ -88,13 +88,14 @@ Each ticked pass is written as `<name>_<pass>.png` and becomes a hidden layer in
 | Emission | `emission` | Linear Dodge (Add) | Emission pass | colour, scene view transform |
 | Environment | `environment` | Linear Dodge (Add) | Environment pass | colour, scene view transform |
 | Albedo | `albedo` | Normal | Diffuse Color pass | colour, scene view transform |
-| Custom AOVs | `aov_<name>` | Normal | every AOV of the view layer except `odv_matid` | exact values, Standard view |
+| Object ID | `objid` | Normal | the AOV `odv_objid`, from nodes *Set up* adds to every material; one colour per object, stored on the object | exact values, Standard view |
+| Custom AOVs | `aov_<name>` | Normal | every AOV of the view layer except the ones odv tools makes (`odv_matid`, `odv_edge`, `odv_objid`) | exact values, Standard view |
 
-Layer order, top to bottom: `matid`, custom AOVs, `mist`, `ao` and `edge`, the Add layers, `albedo`, then the beauty (or the photo-match layers). All extra layers are hidden.
+Layer order, top to bottom: `matid`, custom AOVs, `objid`, `mist`, `ao` and `edge`, the Add layers, `albedo`, then the beauty (or the photo-match layers). All extra layers are hidden.
 
-**Render engines.** The table describes Cycles. EEVEE renders mist, AO, emission, environment, albedo and custom AOVs the same way, and reflection as *Glossy Direct* × *Glossy Color* (it has no indirect glossy pass). It has no light groups and no transmission passes, and its materials ignore the *Bevel* node the edge mask is made from, so *Light groups*, *Refraction* and *Edge mask* are greyed out in the panel, *Full* leaves them unticked, and if they are ticked anyway *Set up* skips them (removing the edge mask's nodes) and says so. Nothing is denoised on EEVEE: its output is not noisy. Workbench renders none of the extra passes. A pass whose output the *Render Layers* node does not offer (pass names change between Blender versions) is left out and named in the set-up message instead of stopping *Set up*.
+**Render engines.** The table describes Cycles. EEVEE renders mist, AO, emission, environment, albedo, the object ID and custom AOVs the same way (the IDs within a few 1/65535, as it dithers its passes), and reflection as *Glossy Direct* × *Glossy Color* (it has no indirect glossy pass). It has no light groups and no transmission passes, and its materials ignore the *Bevel* node the edge mask is made from, so *Light groups*, *Refraction* and *Edge mask* are greyed out in the panel, *Full* leaves them unticked, and if they are ticked anyway *Set up* skips them (removing the edge mask's nodes) and says so. Nothing is denoised on EEVEE: its output is not noisy. Workbench renders none of the extra passes. A pass whose output the *Render Layers* node does not offer (pass names change between Blender versions) is left out and named in the set-up message instead of stopping *Set up*.
 
-**Presets.** *Minimal*: no extra passes. *Photo match*: AO. *Full*: everything except environment, albedo and the edge mask (the one pass that changes the materials). A preset ticks its passes and runs *Set up output*; ticking by hand takes effect with the next *Set up output*. The status box says when the ticks and the set-up differ.
+**Presets.** *Minimal*: no extra passes. *Photo match*: AO. *Full*: everything except environment, albedo, the edge mask and the object ID (the passes that change the materials). A preset ticks its passes and runs *Set up output*; ticking by hand takes effect with the next *Set up output*. The status box says when the ticks and the set-up differ.
 
 **One layer per pass.** The checklist adds to what *Set up* already puts into the PSD: `render`, `shadow` and `photo` in a photo match, and `matid`. The shadow catcher is not in the checklist because a photo match delivers it as `shadow` already.
 
@@ -104,6 +105,12 @@ Layer order, top to bottom: `matid`, custom AOVs, `mist`, `ao` and `edge`, the A
 Materials added after *Set up* (a new surface from an Archicad update) have no edge nodes: the status box then asks for *Set up output* again, as it does after a change of *Edge width*.
 Unticking and running *Set up* removes the AOV and the nodes; the nodes stay while another scene of the file has the edge mask ticked, because the materials are shared. *Assign material IDs* leaves them alone.
 The *Bevel* node only works in Cycles, so on EEVEE the edge mask is skipped (see *Render engines* above). It is noisy at low sample counts, and an edge seen against the background shows less than an edge between two faces, because only one of its faces is visible.
+
+**Object ID** (#28). The second ID pass next to the material ID: one flat colour per object, for selections the material ID does not give, such as one piece of furniture among others of the same material.
+Ticking *Object ID* and running *Set up output* gives every object of the scene that has geometry a colour, from its name in the same way as the material ID (kept apart by at least ΔE 15 from the colours already given, on the 8-bit grid so it is exact in the file), and stores it on the object as the custom property `odv_objid`. A stored colour is never changed, so an object keeps its colour across cameras, scenes, renders and files; a copied object, which carries its original's property, gets a colour of its own at the next *Set up*. The colour can be edited by hand (*Object Properties › Custom Properties*, or the field under *Object ID* in the panel for the active object) and re-rolled (↻) when two neighbours look too alike; either takes effect with *Set up output*.
+*Set up* also adds the AOV `odv_objid` (Colour) to the view layer and a frame *odv object ID* of tagged nodes to every material: an *Attribute* node of type *Object* reading the object's colour (from a scene-linear copy, `odv_objid_linear`, that *Set up* keeps in step), written where the surface is opaque enough to stop the ray, as the material ID is. The surface shader is not touched, and the beauty does not change (checked pixel by pixel in the headless test). The layer is written through the material ID's File Output node, with the Standard view.
+Objects added after *Set up* have no colour and write black, materials added after it write nothing, and an edited colour is not in the render yet: in each case the status box asks for *Set up output* again.
+Unticking and running *Set up* removes the AOV and the nodes (they stay while another scene of the file has the object ID ticked); the colours stay on the objects, so ticking it again gives the same colours. *Assign material IDs* and the edge mask leave the nodes alone.
 
 **Stretched per image.** Mist, AO and the edge mask are stretched from the darkest to the lightest value of each render, so the same grey means different distances in different cameras. They are meant to be adjusted in post.
 
@@ -130,7 +137,8 @@ The PSD is written on a separate thread after the render, so neither the interfa
 ## Limitations
 
 - Stills only; animations are not handled.
-- Extra passes not yet available: object IDs (#28), line art (#29).
+- Extra passes not yet available: line art (#29).
+- Object ID: objects without a material write no colour (black). Objects that are in the scene only through an instanced collection are not among the scene's objects, so *Set up* gives them no colour; not tested, they probably write black.
 - Light groups and light passes stacked as Add layers do not add up to the beauty in the image editor (see [Extra passes](#extra-passes)).
 - Only the photo-match set-up described above is recognised: an *Alpha Over* fed by the *Render Layers* image, directly before the output. Other compositor set-ups give the scene's output as one `beauty` layer.
 - Uses `Scene.compositing_node_group`, which Blender 5.3 marks as deprecated, to be removed in Blender 6.0. Photographer uses it too.
@@ -148,4 +156,5 @@ Blender 5.3, a scene with material IDs assigned and two cameras:
 6. *Keep separate files* off, F12: only the PSD is left.
 7. A scene with two light groups, a glass and an emitting object: *Extra passes › Full*; the status box shows *Extra passes* ticked. F12: the PSD has the beauty visible and hidden layers `light_<group>`, `reflection`, `refraction`, `emission` (Linear Dodge), `ao` (Multiply), `mist` (Screen) under `matid`; mist and AO span black to white. *Minimal*: the extra nodes are gone from the compositor.
 8. *Edge mask* ticked, *Set up output*: each material has an *odv edge mask* frame. F12 in Cycles: the beauty looks as before, the PSD has a hidden Multiply layer `edge`, white with darker edges and corners. Untick, *Set up output*: the frames are gone.
-9. The same scene on EEVEE: *Light groups* and *Refraction* are greyed out; *Full* runs without an error and the message says *Skipped on EEVEE: light groups, refraction*. F12: the PSD has `reflection`, `emission`, `ao`, `mist`. A photo match on EEVEE: *Set up* says the shadow layer needs Cycles.
+9. *Object ID* ticked, *Set up output*: each material has an *odv object ID* frame and the objects have an `odv_objid` custom property. F12: the beauty looks as before, the PSD has a hidden layer `objid` with one flat colour per object (two objects with the same material in two colours); a magic-wand selection in it picks one object. Untick, *Set up output*: the frames are gone, the properties stay.
+10. The same scene on EEVEE: *Light groups* and *Refraction* are greyed out; *Full* runs without an error and the message says *Skipped on EEVEE: light groups, refraction*. F12: the PSD has `reflection`, `emission`, `ao`, `mist`. A photo match on EEVEE: *Set up* says the shadow layer needs Cycles.

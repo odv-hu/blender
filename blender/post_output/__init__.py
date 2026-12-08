@@ -23,8 +23,10 @@ image when read), light groups, reflection, refraction, emission, environment
 and albedo (scene view transform; light groups and light passes denoised in the
 compositor), the view layer's own AOVs (Standard view, exact) and an edge mask
 (#27: an AOV written by tagged nodes in every material, see `edge.py`; Raw
-view, stretched and inverted when read). Each becomes one hidden layer with its
-blend mode. A pass the PSD already has for another
+view, stretched and inverted when read) and an object ID (#28: one fixed colour
+per object, stored on the object and written to an AOV by tagged nodes in every
+material, see `objid.py`; Standard view, exact). Each becomes one hidden layer
+with its blend mode. A pass the PSD already has for another
 reason (render, shadow, photo, matid) never gets a second layer.
 
 The PSD is written when Blender writes the render (a render queue such as
@@ -48,10 +50,10 @@ import numpy as np
 from bpy.app.handlers import persistent
 from bpy_extras.io_utils import ExportHelper
 
-from . import edge, psd
-from ..material_id import AOV_NAME
+from . import edge, objid, psd
+from ..material_id import AOV_NAME, REROLL_CANDIDATES, most_distinct
 
-NODE_NAME = "odv_matid"       # File Output, Standard view, 16-bit RGB: matid, shadow, aov_<name>
+NODE_NAME = "odv_matid"       # File Output, Standard view, 16-bit RGB: matid, shadow, objid, aov_<name>
 LAYERS_NODE = "odv_layers"    # File Output, scene view transform, 16-bit RGBA: render, photo
 AIDS_NODE = "odv_aids"        # File Output, Raw view, 16-bit RGB: mist, ao (stretched when read)
 LIGHT_NODE = "odv_light"      # File Output, scene view transform, 16-bit RGB: light groups and passes
@@ -79,6 +81,9 @@ PASSES = {
     "environment": ("Environment", "Environment pass (the world where it is seen directly), scene view "
                                    "transform. Linear Dodge (Add) layer"),
     "albedo": ("Albedo", "Diffuse Color pass, scene view transform. Normal layer"),
+    "objid": ("Object ID", "One fixed flat colour per object, from its name and stored on the object, "
+                           "exact (Standard view). Set up gives new objects their colours and adds a few "
+                           "nodes to every material, as Material ID does. Normal layer"),
     "aovs": ("Custom AOVs", "Every AOV of the view layer except the material ID, exact values "
                             "(Standard view). Normal layers"),
 }
@@ -88,14 +93,15 @@ PRESETS = {
                            "photo match)", ()),
     "PHOTO": ("Photo match", "Minimal and AO. A photo match delivers the shadow catcher as its shadow "
                              "layer already", ("ao",)),
-    "FULL": ("Full", "Every extra pass except environment, albedo and the edge mask (which adds "
-                     "nodes to every material)",
+    "FULL": ("Full", "Every extra pass except environment, albedo, the edge mask and the object ID "
+                     "(which add nodes to every material)",
              ("mist", "ao", "lightgroups", "reflection", "refraction", "emission", "aovs")),
 }
 GREY_ROLES = ("mist", "ao", "edge")
 ADD_ROLES = ("reflection", "refraction", "emission", "environment")
 SIMPLE_SOURCES = {"mist": "Mist", "ao": "Ambient Occlusion", "edge": edge.AOV_NAME, "emission": "Emission",
-                  "environment": "Environment", "albedo": "Diffuse Color"}
+                  "environment": "Environment", "albedo": "Diffuse Color", "objid": objid.AOV_NAME}
+OUR_AOVS = (AOV_NAME, edge.AOV_NAME, objid.AOV_NAME)   # never delivered again as custom AOVs
 LIGHT_SUMS = {"reflection": "Glossy", "refraction": "Transmission"}
 # Passes the engines cannot deliver (#36). EEVEE has no transmission passes, no indirect
 # glossy (reflection is then glossy direct x colour) and no light groups, and its
@@ -187,8 +193,10 @@ def pass_roles(view_layer, s):
     render engine can deliver."""
     keys = active(s)
     out = {NODE_NAME: [], AIDS_NODE: [k for k in GREY_ROLES if k in keys], LIGHT_NODE: []}
+    if "objid" in keys:
+        out[NODE_NAME] = ["objid"]
     if "aovs" in keys:
-        out[NODE_NAME] = ["aov_" + a.name for a in view_layer.aovs if a.name not in (AOV_NAME, edge.AOV_NAME)]
+        out[NODE_NAME] += ["aov_" + a.name for a in view_layer.aovs if a.name not in OUR_AOVS]
     if "lightgroups" in keys:
         out[LIGHT_NODE] = ["light_" + lg.name for lg in view_layer.lightgroups]
     out[LIGHT_NODE] += [k for k in ADD_ROLES + ("albedo",) if k in keys]
@@ -425,14 +433,14 @@ def _aid_spec(role):
         return 2, b"mul "
     if role == "mist":
         return 3, b"scrn"
-    if role.startswith("aov_"):
+    if role == "objid" or role.startswith("aov_"):
         return 4, b"norm"
     return None
 
 
 def _aid_layers(px):
     """Hidden layers of the extra passes, bottom first: albedo, light groups and light
-    passes (Add), AO and edge mask (Multiply), mist (Screen), custom AOVs. Within a
+    passes (Add), AO and edge mask (Multiply), mist (Screen), object ID and custom AOVs. Within a
     rank, in the order of the File Output items. The edge mask is inverted after
     stretching: white where flat, darkest at the strongest edge."""
     found = [(spec, role) for role in px if (spec := _aid_spec(role))]
@@ -929,7 +937,7 @@ def _passes_note(view_layer, s, roles, missing=()):
         note += f". Not delivered by the Render Layers node, left out: {', '.join(missing)}"
     if "lightgroups" in keys and not view_layer.lightgroups:
         note += ". Light groups ticked, but the view layer has none"
-    if "aovs" in keys and not roles[NODE_NAME]:
+    if "aovs" in keys and not any(r.startswith("aov_") for r in roles[NODE_NAME]):
         note += ". Custom AOVs ticked, but the view layer has none besides the material ID"
     return note
 
@@ -948,6 +956,23 @@ def _setup_edge(scene, view_layer, s):
         return f". Edge mask nodes removed from {n} materials"
     if had and others:
         return ". Edge mask nodes kept: another scene has the edge mask ticked"
+    return ""
+
+
+def _setup_objid(scene, view_layer, s):
+    """The object ID's colours, AOV and material nodes (#28), before the passes are
+    linked. Unticked, the AOV and (if no other scene has it ticked) the nodes are
+    removed; the colours stay on the objects. Returns a note for the set-up message."""
+    if "objid" in active(s):
+        n, fresh = objid.install(scene, view_layer)
+        return f". Object ID nodes in {n} materials" + (f", {fresh} new object colours" if fresh else "")
+    others = any(getattr(settings(sc), "pass_objid", False) for sc in bpy.data.scenes if sc != scene)
+    had = view_layer.aovs.get(objid.AOV_NAME) is not None
+    n = objid.uninstall(view_layer, keep_nodes=others)
+    if n:
+        return f". Object ID nodes removed from {n} materials"
+    if had and others:
+        return ". Object ID nodes kept: another scene has the object ID ticked"
     return ""
 
 
@@ -994,7 +1019,7 @@ def setup(scene, view_layer):
         catchers = False
         shadow_note = f". The shadow layer needs Cycles: no shadow layer on {engine_label(scene)}"
     s = settings(scene)
-    edge_note = _setup_edge(scene, view_layer, s)
+    edge_note = _setup_edge(scene, view_layer, s) + _setup_objid(scene, view_layer, s)
     roles = pass_roles(view_layer, s)
     missing = [r for r in roles[NODE_NAME] if not _available(rl, r, is_cycles(scene))]
     removed = _set_items(fo, [ITEM_NAME] + (["shadow"] if catchers else [])
@@ -1089,14 +1114,23 @@ def _pass_lines(scene, view_layer):
             stale = edge.missing(s.edge_radius)
             if stale:
                 return [(False, f"Run Set up output: edge mask nodes missing or with another width in "
-                                f"{len(stale)} materials ({', '.join(m.name for m in stale[:3])}"
-                                f"{' …' if len(stale) > 3 else ''})")]
+                                f"{len(stale)} materials ({_names(stale)})")]
+        if "objid" in want:
+            for stale, what in ((objid.missing_nodes(), "object ID nodes missing in {n} materials"),
+                                (objid.without_colour(scene), "{n} objects without an object ID colour"),
+                                (objid.stale_linear(scene), "object ID colour changed on {n} objects")):
+                if stale:
+                    return [(False, "Run Set up output: " + what.format(n=len(stale)) + f" ({_names(stale)})")]
         return [(True, f"Extra passes: {len(want)}")]
     missing, extra = sorted(want - have), sorted(have - want)
     text = "Run Set up output: " + "; ".join(
         p for p in (missing and "not set up: " + ", ".join(missing),
                     extra and "no longer ticked: " + ", ".join(extra)) if p)
     return [(False, text)]
+
+
+def _names(blocks, n=3):
+    return ", ".join(b.name for b in blocks[:n]) + (" …" if len(blocks) > n else "")
 
 
 def _photo_image(socket, depth=0):
@@ -1139,6 +1173,32 @@ class ODV_OT_post_setup(bpy.types.Operator):
     def execute(self, context):
         level, message = setup(context.scene, context.view_layer)
         self.report({level}, message)
+        return {'FINISHED'}
+
+
+class ODV_OT_objid_reroll(bpy.types.Operator):
+    bl_idname = "odv.objid_reroll"
+    bl_label = "Re-roll"
+    bl_description = ("Give the active object a new object ID colour, as different as possible "
+                      "from the colours of all other objects")
+    bl_options = {'REGISTER', 'UNDO'}
+
+    @classmethod
+    def poll(cls, context):
+        obj = context.object
+        if obj is None or obj.type not in objid.GEOMETRY or obj.library is not None:
+            cls.poll_message_set("Select an object with geometry")
+            return False
+        return True
+
+    def execute(self, context):
+        obj = context.object
+        roll = int(obj.get("odv_objid_roll", 0)) + 1
+        others = [c for o in bpy.data.objects if o is not obj for c in [objid.stored_colour(o)] if c is not None]
+        colour = most_distinct(obj.name, others, 1 + (roll - 1) * REROLL_CANDIDATES)
+        obj["odv_objid_roll"] = roll
+        objid.store_colour(obj, colour)
+        self.report({'INFO'}, f"{obj.name}: #{''.join(f'{round(c * 255):02X}' for c in colour)}")
         return {'FINISHED'}
 
 
@@ -1292,6 +1352,15 @@ class ODV_PT_post_passes(bpy.types.Panel):
 
         col = layout.column(align=True)
         col.label(text="Exact values")
+        tick(col, "objid")
+        obj = context.object
+        if s.pass_objid and obj is not None and obj.type in objid.GEOMETRY:
+            row = col.row(align=True)
+            if objid.PROP in obj:
+                row.prop(obj, f'["{objid.PROP}"]', text=obj.name)
+            else:
+                row.label(text=f"{obj.name}: no colour yet (Set up)")
+            row.operator(ODV_OT_objid_reroll.bl_idname, text="", icon='FILE_REFRESH')
         tick(col, "aovs")
 
 
@@ -1301,7 +1370,7 @@ def _image_menu(self, context):
                          icon='RENDERLAYERS')
 
 
-classes = (ODV_PG_post_output, ODV_OT_post_setup, ODV_OT_post_preset, ODV_OT_post_save_render,
+classes = (ODV_PG_post_output, ODV_OT_post_setup, ODV_OT_objid_reroll, ODV_OT_post_preset, ODV_OT_post_save_render,
            ODV_OT_post_report, ODV_PT_post_output, ODV_PT_post_passes)
 
 _handlers = (("render_pre", _on_render_pre), ("render_write", _on_render_write),
