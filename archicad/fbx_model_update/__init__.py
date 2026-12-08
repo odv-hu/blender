@@ -10,7 +10,11 @@ collection and works out what would change, without touching the target;
 `apply()` makes the change, or `discard()` throws the import away. Invoked from
 the panel, the operator shows the result of `prepare()` in a dialog between
 the two. Each target collection can carry an offset added to the model's
-coordinates on every update (#11).
+coordinates on every update (#11). Objects whose surface left the FBX can be
+kept in a hidden collection inside the target, and come back when it returns (#8).
+A material mapping table in the scene gives surfaces a Blender material of
+another name on every update (#6). A Geometry Nodes modifier can give the
+objects world box-projected UVs that survive updates (#1, `box_uv.py`).
 """
 
 import os
@@ -23,11 +27,18 @@ import numpy as np
 from mathutils import Matrix, Vector
 from mathutils.bvhtree import BVHTree
 
+from . import box_uv
+
 
 DUP_SUFFIX = re.compile(r"^(.*)\.(\d{3})$")
 
 # Custom property on each object the updater manages: the Archicad surface it stands for.
 SURFACE_KEY = "odv_surface"
+
+# Custom property on the collection inside a target that holds the objects of
+# surfaces no longer in the FBX (#8).
+REMOVED_KEY = "odv_removed"
+REMOVED_SUFFIX = " — removed"
 
 # A new face whose centre lies this close (scene units, metres) to an old face
 # facing the same way keeps that face's material slot (#38).
@@ -75,6 +86,42 @@ def purge_collection(col):
         bpy.data.objects.remove(obj, do_unlink=True)
         if isinstance(data, bpy.types.Mesh) and data.users == 0:
             bpy.data.meshes.remove(data)
+
+
+def relink(obj, source, target):
+    """Move `obj` from `source` to `target`, leaving any other collection it is in."""
+    if obj.name not in target.objects:
+        target.objects.link(obj)
+    if source is not None and obj.name in source.objects:
+        source.objects.unlink(obj)
+
+
+def collection_objects(target):
+    """The objects directly in `target` and in its collection of removed objects (#8)."""
+    objects = list(target.objects)
+    removed = removed_collection(target)
+    if removed is not None:
+        objects += [o for o in removed.objects if o not in objects]
+    return objects
+
+
+def removed_collection(target, create=False):
+    """The collection inside `target` that holds the objects of surfaces no longer
+    in the FBX (#8), found by its tag so that renaming it does not matter.
+    Created hidden (disabled in viewports and renders) when `create` is set."""
+    if target is None:
+        return None
+    for col in target.children:
+        if col.get(REMOVED_KEY):
+            return col
+    if not create:
+        return None
+    col = bpy.data.collections.new(target.name + REMOVED_SUFFIX)
+    col[REMOVED_KEY] = True
+    col.hide_viewport = True
+    col.hide_render = True
+    target.children.link(col)
+    return col
 
 
 def move_exclusively(obj, target):
@@ -394,9 +441,10 @@ def face_slots_from(old_mesh, old_matrix, new_mesh, n_slots):
     return slots
 
 
-def swap_geometry(existing, incoming):
+def swap_geometry(existing, incoming, material=None):
     """Keep the object shell -- pass_index, modifiers, custom props all survive.
 
+    `material`, if given, goes into the first slot, the surface's own (#6).
     Returns the number of faces carried over to a slot other than the first.
     """
     old_mesh = existing.data
@@ -404,6 +452,8 @@ def swap_geometry(existing, incoming):
     if not kept:
         # an object emptied by an earlier version lost its slots: take the FBX's
         kept = list(incoming.data.materials)
+    if material is not None:
+        kept = [material] + kept[1:]
     slots = face_slots_from(old_mesh, existing.matrix_world.copy(), incoming.data, len(kept))
 
     existing.data = incoming.data
@@ -470,9 +520,12 @@ def next_free_pass_index(collection):
 
 def surfaces_outside(surfaces, target, temp):
     """{surface: collection name} for the given surfaces that have objects outside
-    the target and temp collections, anywhere in the file (#37). `target` may be
-    None (not created yet)."""
+    the target and temp collections (and the target's collection of removed
+    objects), anywhere in the file (#37). `target` may be None (not created yet)."""
     skip = set(temp.objects) | (set(target.objects) if target is not None else set())
+    removed = removed_collection(target)
+    if removed is not None:
+        skip |= set(removed.objects)
     found = {}
     for obj in bpy.data.objects:
         if obj.type != 'MESH' or obj in skip or not obj.users_collection:
@@ -543,12 +596,18 @@ def move_collection(col, delta):
 
 
 def sync_offset(col):
-    """Move the model in `col` to its offset. Returns the move made (a Vector)."""
+    """Move the model in `col` to its offset, the objects in its collection of
+    removed objects (#8) too. Returns the move made (a Vector)."""
     delta = offset_delta(col)
     if delta.length <= OFFSET_EPSILON:
         return Vector((0.0, 0.0, 0.0))
     move_collection(col, delta)
+    removed = removed_collection(col)
+    if removed is not None:
+        move_collection(removed, delta)
     col.odv_offset_applied = col.odv_offset
+    # box-projected UVs stay on the Archicad coordinates (#1)
+    box_uv.sync_origin(collection_objects(col), col.odv_offset_applied)
     return delta
 
 
@@ -557,6 +616,50 @@ def format_vector(v):
         text = f"{x:.3f}".rstrip("0").rstrip(".")
         return "0" if text in ("-0", "") else text
     return f"{num(v[0])}, {num(v[1])}, {num(v[2])} m"
+
+
+# ---------------------------------------------------------------------------
+# material mapping table (#6)
+# ---------------------------------------------------------------------------
+#
+# `Scene.ac_material_map` lists Archicad surface -> Blender material. On every
+# update the mapped material goes into the first slot (the surface's own) of
+# the surface's object, existing or new. Unmapped surfaces keep today's
+# behaviour: an existing object keeps its materials, a new one gets the
+# material named after the surface. `Scene.ac_seen_surfaces` holds the surfaces
+# of the last update, to pick from.
+
+class ODV_PG_ac_name(bpy.types.PropertyGroup):
+    """A name in a list (the surfaces of the last update)."""
+
+
+class ODV_PG_ac_material_map(bpy.types.PropertyGroup):
+    surface: bpy.props.StringProperty(
+        name="Surface", description="Archicad surface, as it arrives in the FBX (the material name there)")
+    material: bpy.props.PointerProperty(
+        name="Material", type=bpy.types.Material,
+        description="Blender material for this surface; kept when it is renamed")
+
+
+def material_map(scene):
+    """{surface: material} of the scene's table; rows without a material are skipped,
+    and for a surface listed twice the first row counts."""
+    result = {}
+    for row in scene.ac_material_map:
+        if row.surface and row.material is not None:
+            result.setdefault(row.surface, row.material)
+    return result
+
+
+def surface_material(obj):
+    """The material in the object's first slot, or None."""
+    return obj.material_slots[0].material if obj and obj.material_slots else None
+
+
+def remember_surfaces(scene, names):
+    scene.ac_seen_surfaces.clear()
+    for name in sorted(names):
+        scene.ac_seen_surfaces.add().name = name
 
 
 # ---------------------------------------------------------------------------
@@ -573,6 +676,7 @@ class UpdatePlan:
         self.target = None         # None: the target collection does not exist yet
         self.target_name = ""
         self.temp = None
+        self.removed = None        # the target's collection of removed objects (#8), if any
         self.incoming = {}         # {surface: imported object in temp}
         self.existing = {}         # {surface: object in the target}
         self.duplicates = []
@@ -643,7 +747,9 @@ def prepare(scene, report=None):
     plan.incoming = incoming
 
     if plan.target is not None:
-        plan.existing, plan.duplicates = objects_by_surface(plan.target.objects)
+        # objects of earlier removed surfaces are matched too, so that they come back (#8)
+        plan.removed = removed_collection(plan.target)
+        plan.existing, plan.duplicates = objects_by_surface(collection_objects(plan.target))
     plan.matched = set(plan.existing) & set(incoming)
     plan.added = set(incoming) - set(plan.existing)
     plan.gone = set(plan.existing) - set(incoming)
@@ -661,6 +767,8 @@ def plan_valid(plan, scene):
         plan.temp.name
         if plan.target is not None:
             plan.target.name
+        if plan.removed is not None:
+            plan.removed.name
         for obj in plan.incoming.values():
             if obj.name not in plan.temp.objects:
                 return False
@@ -696,8 +804,15 @@ def discard(plan):
     purge_orphan_dupe_materials()
 
 
+def in_removed(plan, obj):
+    """True if `obj` sits in the target's collection of removed objects (#8)."""
+    return plan.removed is not None and obj.name in plan.removed.objects
+
+
 def apply(plan, scene):
-    """Make the update worked out by prepare(). Returns {'carried', 'moved', 'target_created'}."""
+    """Make the update worked out by prepare().
+
+    Returns {'carried', 'moved', 'target_created', 'returned', 'collected'}."""
     target_created = plan.target is None
     target = plan.target or get_or_create_collection(plan.target_name)
     if target_created:
@@ -706,34 +821,58 @@ def apply(plan, scene):
     else:
         moved = sync_offset(target)   # existing geometry to the offset the import has
 
+    mapping = material_map(scene)
     carried = {}
+    returned = []
     for name in plan.matched:
         obj = plan.existing[name]
-        n = swap_geometry(obj, plan.incoming[name])
+        back = in_removed(plan, obj)
+        n = swap_geometry(obj, plan.incoming[name], mapping.get(name))
         obj[SURFACE_KEY] = name
+        if back:
+            relink(obj, plan.removed, target)
+            returned.append(name)
         if n:
             carried[obj.name] = n
 
     for name in plan.added:
         obj = plan.incoming[name]
         obj[SURFACE_KEY] = name
+        if name in mapping:
+            obj.data.materials[0] = mapping[name]
         move_exclusively(obj, target)
+        if scene.ac_box_uv_new:
+            box_uv.add(obj, target.odv_offset_applied)
         if scene.ac_autoindex:
             obj.pass_index = next_free_pass_index(target)
 
-    if scene.ac_clear_missing:
-        for name in plan.gone:
-            clear_geometry(plan.existing[name])
+    collected = []
+    for name in sorted(plan.gone):
+        obj = plan.existing[name]
+        if scene.ac_clear_missing:
+            clear_geometry(obj)
+        if scene.ac_collect_missing and not in_removed(plan, obj):
+            plan.removed = removed_collection(target, create=True)
+            relink(obj, target, plan.removed)
+            collected.append(name)
 
     purge_collection(plan.temp)
     purge_orphan_dupe_materials()
-    return {"carried": carried, "moved": moved, "target_created": target_created}
+    # materials the import created that no object uses (a mapped surface's own, #6)
+    remove_new_orphans(plan)
+    remember_surfaces(scene, plan.incoming)
+    return {"carried": carried, "moved": moved, "target_created": target_created,
+            "returned": returned, "collected": collected}
 
 
 def report_result(report, plan, result):
     summary = f"updated {len(plan.matched)} | new {len(plan.added)} | missing {len(plan.gone)}"
     if plan.duplicates:
         summary += f" | duplicates left {len(plan.duplicates)}"
+    if result["collected"]:
+        summary += f" | moved to removed {len(result['collected'])}"
+    if result["returned"]:
+        summary += f" | back from removed {len(result['returned'])}"
     if result["moved"].length > OFFSET_EPSILON:
         summary += f" | model moved by {format_vector(result['moved'])}"
     report({'INFO'}, summary)
@@ -752,6 +891,10 @@ def report_result(report, plan, result):
         print(f"[AC Updater] faces kept in another slot: {dict(sorted(result['carried'].items()))}")
     if plan.duplicates:
         print(f"[AC Updater] duplicates left as they are: {sorted(o.name for o in plan.duplicates)}")
+    if result["collected"]:
+        print(f"[AC Updater] moved to removed: {result['collected']}")
+    if result["returned"]:
+        print(f"[AC Updater] back from removed: {sorted(result['returned'])}")
     if plan.elsewhere:
         print(f"[AC Updater] new surfaces with objects outside the target: {dict(sorted(plan.elsewhere.items()))}")
 
@@ -788,14 +931,28 @@ def check_items(plan, scene):
     items = [(name, 'NEW', "new") for name in sorted(plan.added)]
     for name in sorted(plan.gone):
         obj = plan.existing[name]
-        if not (obj.data and len(obj.data.polygons)):
+        empty = not (obj.data and len(obj.data.polygons))
+        if in_removed(plan, obj):
+            note = "already removed"
+        elif scene.ac_collect_missing:
+            note = "emptied, moved to removed" if scene.ac_clear_missing and not empty else "moved to removed"
+        elif empty:
             note = "already empty"
         elif scene.ac_clear_missing:
             note = "emptied"
         else:
             note = "left as it is"
         items.append((name, 'MISSING', note))
-    items += [(name, 'MATCHED', "updated") for name in sorted(plan.matched)]
+    items += [(name, 'MATCHED', "back from removed" if in_removed(plan, plan.existing[name]) else "updated")
+              for name in sorted(plan.matched)]
+    mapping = material_map(scene)
+    for i, (name, state, note) in enumerate(items):
+        if state == 'MISSING' or name not in mapping:
+            continue
+        mat = mapping[name]
+        current = surface_material(plan.existing.get(name)) if state == 'MATCHED' else None
+        if mat != current:
+            items[i] = (name, state, f"{note} → {mat.name}")
     return items
 
 
@@ -820,7 +977,11 @@ def draw_check(layout, plan, scene, wm):
 
     col = layout.column(align=True)
     col.label(text=f"{len(plan.matched)} updated  ·  {len(plan.added)} new  ·  {len(plan.gone)} missing")
-    if plan.gone and not scene.ac_clear_missing:
+    if plan.gone and scene.ac_collect_missing:
+        col.label(text=f"Missing objects go to '{plan.target_name}{REMOVED_SUFFIX}' (hidden)"
+                  if plan.removed is None else f"Missing objects go to '{plan.removed.name}' (hidden)",
+                  icon='INFO')
+    elif plan.gone and not scene.ac_clear_missing:
         col.label(text="Missing objects are left as they are (Clear missing objects is off)", icon='INFO')
     if plan.duplicates:
         col.label(text=f"{len(plan.duplicates)} duplicates in the target are left as they are", icon='INFO')
@@ -828,6 +989,10 @@ def draw_check(layout, plan, scene, wm):
         col.label(text=f"Offset  {format_vector(plan.offset)}", icon='ORIENTATION_GLOBAL')
         if plan.offset_move.length > OFFSET_EPSILON:
             col.label(text=f"The model is first moved by {format_vector(plan.offset_move)}", icon='INFO')
+    mapping = material_map(scene)
+    mapped = [n for n in plan.incoming if n in mapping]
+    if mapped:
+        col.label(text=f"{len(mapped)} surfaces get their material from the table", icon='MATERIAL')
     cleanup = [n for n, on in (("merge by distance", scene.ac_merge_by_distance),
                                ("smooth by angle", scene.ac_smooth_by_angle)) if on]
     if cleanup:
@@ -850,6 +1015,129 @@ def draw_check(layout, plan, scene, wm):
 # ---------------------------------------------------------------------------
 # operators
 # ---------------------------------------------------------------------------
+
+class ODV_UL_ac_material_map(bpy.types.UIList):
+    """Rows of the material mapping table: surface → Blender material."""
+
+    def draw_item(self, context, layout, data, item, icon, active_data, active_propname, index=0):
+        row = layout.row(align=True)
+        row.prop_search(item, "surface", context.scene, "ac_seen_surfaces", text="", icon='NONE')
+        row.prop(item, "material", text="")
+
+    def filter_items(self, context, data, propname):
+        rows = getattr(data, propname)
+        flags = [self.bitflag_filter_item] * len(rows)
+        if self.filter_name:
+            needle = self.filter_name.lower()
+            flags = [self.bitflag_filter_item if needle in row.surface.lower()
+                     or (row.material and needle in row.material.name.lower()) else 0 for row in rows]
+        order = sorted(range(len(rows)), key=lambda i: rows[i].surface.lower()) if self.use_filter_sort_alpha else []
+        return flags, order
+
+
+class ODV_OT_ac_map_add(bpy.types.Operator):
+    bl_idname = "odv.ac_map_add"
+    bl_label = "Add mapping"
+    bl_description = "Add a row to the material mapping table"
+    bl_options = {'REGISTER', 'UNDO'}
+
+    def execute(self, context):
+        scene = context.scene
+        scene.ac_material_map.add()
+        scene.ac_material_map_index = len(scene.ac_material_map) - 1
+        return {'FINISHED'}
+
+
+class ODV_OT_ac_map_remove(bpy.types.Operator):
+    bl_idname = "odv.ac_map_remove"
+    bl_label = "Remove mapping"
+    bl_description = ("Remove the selected row; the surface keeps the material it has now "
+                      "and is no longer changed on update")
+    bl_options = {'REGISTER', 'UNDO'}
+
+    @classmethod
+    def poll(cls, context):
+        scene = context.scene
+        return 0 <= scene.ac_material_map_index < len(scene.ac_material_map)
+
+    def execute(self, context):
+        scene = context.scene
+        scene.ac_material_map.remove(scene.ac_material_map_index)
+        scene.ac_material_map_index = min(scene.ac_material_map_index, len(scene.ac_material_map) - 1)
+        return {'FINISHED'}
+
+
+class ODV_OT_ac_map_fill(bpy.types.Operator):
+    bl_idname = "odv.ac_map_fill"
+    bl_label = "Add surfaces of the last update"
+    bl_description = ("Add a row for every surface of the last update that the table does not list yet, "
+                      "with the material its object has now")
+    bl_options = {'REGISTER', 'UNDO'}
+
+    @classmethod
+    def poll(cls, context):
+        return len(context.scene.ac_seen_surfaces) > 0
+
+    def execute(self, context):
+        scene = context.scene
+        listed = {row.surface for row in scene.ac_material_map}
+        target = bpy.data.collections.get(scene.ac_target_collection)
+        current = {}
+        if target is not None:
+            primary, _dups = objects_by_surface(collection_objects(target))
+            current = {name: surface_material(obj) for name, obj in primary.items()}
+        added = 0
+        for item in scene.ac_seen_surfaces:
+            if item.name in listed:
+                continue
+            row = scene.ac_material_map.add()
+            row.surface = item.name
+            row.material = current.get(item.name) or bpy.data.materials.get(item.name)
+            added += 1
+        self.report({'INFO'}, f"{added} surfaces added to the table")
+        return {'FINISHED'}
+
+
+class ODV_OT_ac_box_uv_add(bpy.types.Operator):
+    bl_idname = "odv.ac_box_uv_add"
+    bl_label = "Add world box UVs"
+    bl_description = ("Give every object of the target collection world box-projected UVs (a Geometry Nodes "
+                      "modifier, first in the stack), which stay in place over updates; replaces the UV map "
+                      "the FBX brings")
+    bl_options = {'REGISTER', 'UNDO'}
+
+    @classmethod
+    def poll(cls, context):
+        return bpy.data.collections.get(context.scene.ac_target_collection) is not None
+
+    def execute(self, context):
+        target = bpy.data.collections.get(context.scene.ac_target_collection)
+        added = 0
+        for obj in collection_objects(target):
+            if obj.type == 'MESH' and not box_uv.modifiers(obj):
+                box_uv.add(obj, target.odv_offset_applied)
+                added += 1
+        self.report({'INFO'}, f"world box UVs added to {added} objects")
+        return {'FINISHED'}
+
+
+class ODV_OT_ac_box_uv_remove(bpy.types.Operator):
+    bl_idname = "odv.ac_box_uv_remove"
+    bl_label = "Remove world box UVs"
+    bl_description = "Remove the world box UV modifier from every object of the target collection"
+    bl_options = {'REGISTER', 'UNDO'}
+
+    @classmethod
+    def poll(cls, context):
+        return bpy.data.collections.get(context.scene.ac_target_collection) is not None
+
+    def execute(self, context):
+        target = bpy.data.collections.get(context.scene.ac_target_collection)
+        removed = sum(box_uv.remove(obj) for obj in collection_objects(target))
+        box_uv.remove_unused_group()
+        self.report({'INFO'}, f"world box UVs removed from {removed} objects")
+        return {'FINISHED'}
+
 
 class ODV_OT_ac_update_from_fbx(bpy.types.Operator):
     bl_idname = "odv.ac_update_from_fbx"
@@ -1006,6 +1294,7 @@ class ODV_PT_ac_fbx_updater(bpy.types.Panel):
         box.label(text="Options")
         box.prop(s, "ac_confirm_update")
         box.prop(s, "ac_clear_missing")
+        box.prop(s, "ac_collect_missing")
         box.prop(s, "ac_autoindex")
 
         box = layout.box()
@@ -1054,6 +1343,36 @@ class ODV_PT_ac_fbx_updater_offset(bpy.types.Panel):
             layout.label(text=f"To move: {format_vector(offset_delta(target))}", icon='INFO')
 
 
+class ODV_PT_ac_fbx_updater_materials(bpy.types.Panel):
+    """The material mapping table (#6); closed by default."""
+    bl_label = "Materials"
+    bl_space_type = 'VIEW_3D'
+    bl_region_type = 'UI'
+    bl_category = "odv"
+    bl_parent_id = "ODV_PT_ac_fbx_updater"
+    bl_options = {'DEFAULT_CLOSED'}
+
+    def draw(self, context):
+        s = context.scene
+        layout = self.layout
+        row = layout.row()
+        row.template_list("ODV_UL_ac_material_map", "", s, "ac_material_map", s, "ac_material_map_index",
+                          rows=4)
+        col = row.column(align=True)
+        col.operator("odv.ac_map_add", icon='ADD', text="")
+        col.operator("odv.ac_map_remove", icon='REMOVE', text="")
+        layout.operator("odv.ac_map_fill", icon='IMPORT')
+        if not s.ac_seen_surfaces:
+            layout.label(text="Surfaces to pick from appear after an update", icon='INFO')
+
+        box = layout.box()
+        box.label(text="World box UVs (1 unit = 1 m)", icon='UV')
+        box.prop(s, "ac_box_uv_new")
+        row = box.row(align=True)
+        row.operator("odv.ac_box_uv_add", text="Add to all", icon='ADD')
+        row.operator("odv.ac_box_uv_remove", text="Remove", icon='REMOVE')
+
+
 class ODV_PT_ac_fbx_updater_collections(bpy.types.Panel):
     """The collections the updater works with; rarely changed, so closed by default."""
     bl_label = "Collections"
@@ -1075,12 +1394,21 @@ class ODV_PT_ac_fbx_updater_collections(bpy.types.Panel):
 classes = (
     ODV_PG_ac_check_item,
     ODV_UL_ac_check,
+    ODV_PG_ac_name,
+    ODV_PG_ac_material_map,
+    ODV_UL_ac_material_map,
+    ODV_OT_ac_map_add,
+    ODV_OT_ac_map_remove,
+    ODV_OT_ac_map_fill,
+    ODV_OT_ac_box_uv_add,
+    ODV_OT_ac_box_uv_remove,
     ODV_OT_ac_update_from_fbx,
     ODV_OT_ac_apply_offset,
     ODV_OT_ac_copy_offset,
     ODV_OT_ac_reindex,
     ODV_PT_ac_fbx_updater,
     ODV_PT_ac_fbx_updater_offset,
+    ODV_PT_ac_fbx_updater_materials,
     ODV_PT_ac_fbx_updater_collections,
 )
 
@@ -1098,6 +1426,14 @@ def register():
     bpy.types.Scene.ac_clear_missing = bpy.props.BoolProperty(
         name="Clear missing objects", default=True,
         description="Empty the mesh of objects no longer in the FBX instead of deleting them")
+    bpy.types.Scene.ac_collect_missing = bpy.props.BoolProperty(
+        name="Collect missing objects", default=False,
+        description=("Move objects no longer in the FBX into a hidden collection inside the target "
+                     "('<Target> — removed'), and back into the target when their surface returns"))
+    bpy.types.Scene.ac_box_uv_new = bpy.props.BoolProperty(
+        name="For new objects", default=False,
+        description=("Give objects that an update adds world box-projected UVs (a Geometry Nodes modifier), "
+                     "which stay in place over updates"))
     bpy.types.Scene.ac_autoindex = bpy.props.BoolProperty(
         name="Auto pass index for new", default=True,
         description="Give each new object the lowest pass index not yet used in the target collection")
@@ -1130,6 +1466,12 @@ def register():
         description="The offset the model in this collection has now")
     for c in classes:
         bpy.utils.register_class(c)
+    bpy.types.Scene.ac_material_map = bpy.props.CollectionProperty(
+        type=ODV_PG_ac_material_map, name="Material mapping",
+        description="Archicad surface → Blender material, applied on every update")
+    bpy.types.Scene.ac_material_map_index = bpy.props.IntProperty()
+    bpy.types.Scene.ac_seen_surfaces = bpy.props.CollectionProperty(
+        type=ODV_PG_ac_name, options={'HIDDEN'}, description="The surfaces of the last update")
     bpy.types.WindowManager.odv_ac_check = bpy.props.CollectionProperty(type=ODV_PG_ac_check_item)
     bpy.types.WindowManager.odv_ac_check_index = bpy.props.IntProperty()
 
@@ -1140,6 +1482,9 @@ def unregister():
     _pending = None
     del bpy.types.WindowManager.odv_ac_check
     del bpy.types.WindowManager.odv_ac_check_index
+    del bpy.types.Scene.ac_material_map
+    del bpy.types.Scene.ac_material_map_index
+    del bpy.types.Scene.ac_seen_surfaces
     for c in reversed(classes):
         bpy.utils.unregister_class(c)
     del bpy.types.Scene.ac_confirm_update
@@ -1149,6 +1494,8 @@ def unregister():
     del bpy.types.Scene.ac_target_collection
     del bpy.types.Scene.ac_temp_collection
     del bpy.types.Scene.ac_clear_missing
+    del bpy.types.Scene.ac_collect_missing
+    del bpy.types.Scene.ac_box_uv_new
     del bpy.types.Scene.ac_autoindex
     del bpy.types.Scene.ac_merge_by_distance
     del bpy.types.Scene.ac_merge_distance
