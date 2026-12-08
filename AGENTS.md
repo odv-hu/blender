@@ -71,8 +71,11 @@ No milestones yet; the owner assigns them.
 ## Verification
 
 - Run `python3 -m py_compile` on every changed Python file and `git diff --check` on the change.
+- Give every background or `--command` run of the owner's Blender an empty user folder of its own: set `BLENDER_USER_RESOURCES` to a new temporary folder for that run (#23). Without it, a `--factory-startup` Blender sees no enabled extensions and deletes the Python wheels that the owner's installed extensions keep in the shared user extensions folder; they come back only on the next normal start. `bpy` (Blender as a Python module) has no user extensions and needs nothing.
+  - macOS and Linux: `BLENDER_USER_RESOURCES="$(mktemp -d)" blender ...`
+  - Windows (PowerShell): `$env:BLENDER_USER_RESOURCES = (New-Item -ItemType Directory -Path (Join-Path $env:TEMP "odv-blender-$(New-Guid)")).FullName`, then `blender ...` in the same session, and `Remove-Item Env:BLENDER_USER_RESOURCES` afterwards, so that a Blender started later from that session uses the owner's own folder again.
 - For the extension: `blender --command extension validate .` and `blender --command extension build --output-dir dist`, then check the zip's contents.
-- A headless check in a background Blender (`blender --factory-startup -b --python <test>`) that loads the built package can exercise operators on synthetic data without touching the owner's Blender. Say what it covers and what it does not. Keep such tests in `tests/` (not part of the extension); each says in its docstring how to run it.
+- A headless check in a background Blender (`blender --factory-startup -b --python-exit-code 1 --python <test>`) that loads the built package can exercise operators on synthetic data without touching the owner's Blender. Say what it covers and what it does not. Keep such tests in `tests/` (not part of the extension); each says in its docstring how to run it.
 - Blender-side behaviour can only be checked in Blender. Do not claim it works from reading the code: say what was not run, and describe the manual check (Blender version, scene, steps, expected result) for the owner.
 - A recorded check goes into `STATUS.md` with its date, Blender version and commit.
 

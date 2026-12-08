@@ -12,6 +12,9 @@ image (no olive noise), and the image editor opens both the same way.
     python3 tests/psd_rle_probe.py <output folder>
     blender --factory-startup -b --python tests/psd_rle_probe.py -- <output folder>
 
+With a Blender application, set BLENDER_USER_RESOURCES to an empty folder of its
+own (see #23).
+
 Needs only numpy. Prints each file's size and write time.
 """
 import importlib.util

@@ -3,8 +3,11 @@ material slots kept on update (#38), on synthetic FBX files.
 
 Unpack the built extension into a folder named odv_tools, then run either
 
-    blender --factory-startup -b --python tests/test_fbx_model_update.py -- <parent of odv_tools> <output folder>
+    blender --factory-startup -b --python-exit-code 1 --python tests/test_fbx_model_update.py -- <parent of odv_tools> <output folder>
     python3 tests/test_fbx_model_update.py -- <parent of odv_tools> <output folder>   (bpy module)
+
+With a Blender application, set BLENDER_USER_RESOURCES to an empty folder of its
+own (see #23).
 
 It exports small FBX files of cube "elements" into the output folder and updates
 a target collection from them, with objects of the same surface names already in

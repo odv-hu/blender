@@ -2,8 +2,11 @@
 
 Unpack the built extension into a folder named odv_tools, then run either
 
-    blender --factory-startup -b --python tests/test_material_id.py -- <parent of odv_tools> <output folder>
+    blender --factory-startup -b --python-exit-code 1 --python tests/test_material_id.py -- <parent of odv_tools> <output folder>
     python3 tests/test_material_id.py -- <parent of odv_tools> <output folder>   (bpy module)
+
+With a Blender application, set BLENDER_USER_RESOURCES to an empty folder of its
+own (see #23).
 
 It builds two scenes sharing one collection, registers odv_tools and checks:
 colours from names kept apart, repeat runs, scope of the AOV, copied and

@@ -30,6 +30,9 @@ Run with any Python 3 that has numpy (Blender's bundled Python has it):
     python3 tests/psd_probe.py <output folder>
     blender --factory-startup -b --python tests/psd_probe.py -- <output folder>
 
+With a Blender application, set BLENDER_USER_RESOURCES to an empty folder of its
+own (see #23).
+
 Prints each file's size and write time. Not part of the extension; to be
 replaced by a writer module in odv_tools once the format is confirmed.
 """

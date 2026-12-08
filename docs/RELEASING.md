@@ -15,6 +15,7 @@ Tools that run inside Rhino or Archicad are not part of the extension; they will
    blender --command extension build --output-dir dist
    ```
 
+   Run both with `BLENDER_USER_RESOURCES` set to an empty temporary folder (see *Verification* in `AGENTS.md`, #23), so the command-line Blender cannot touch the Python wheels of the extensions installed in your own Blender.
    On macOS, `blender` is `Blender.app/Contents/MacOS/Blender`. Create `dist/` first if it does not exist; it is git-ignored.
    Check the contents with `unzip -l dist/odv_tools-X.Y.Z.zip`: no `AGENTS.md`, `CLAUDE.md`, `STATUS.md`, `CHANGELOG.md` or `docs/`.
 4. Install the zip in Blender (*Edit › Preferences › Add-ons*, ˅ menu at the top right, *Install from Disk…*) and run each tool on a real project file. Record the check in `STATUS.md` with the date, Blender version and commit.
