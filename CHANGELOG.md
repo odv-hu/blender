@@ -5,6 +5,8 @@ Versions follow semantic versioning; tags are `vX.Y.Z` on `main` (see `docs/RELE
 
 ## Unreleased
 
+## 0.0.8 (2026-12-08)
+
 ### Added
 
 - Archicad FBX Updater: *Check before update* (on by default). *Update model from FBX* imports first and shows in a dialog what the update will change: the updated, new and missing surfaces (listed by name, missing ones marked *emptied*, *left as it is* or *already empty*), the offset, the clean-up options and the warnings. *Update* applies exactly that, from the same import; *Cancel* leaves the scene as it was (#7).
