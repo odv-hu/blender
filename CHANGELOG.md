@@ -5,6 +5,8 @@ Versions follow semantic versioning; tags are `vX.Y.Z` on `main` (see `docs/RELE
 
 ## Unreleased
 
+## 0.0.9 (2026-12-19)
+
 ### Added
 
 - Archicad FBX Updater: *Source* **Archicad**. The model comes from the new Archicad add-on *Send to Blender* instead of a file picked by hand: choose the project once, then *Update model from Archicad* reads the model the project last sent. The update stays manual. The updater also imports the add-on's OBJ (Archicad coordinates, Z up) when picked as a file (#15).
