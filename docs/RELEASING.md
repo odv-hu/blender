@@ -1,13 +1,13 @@
 # Releasing
 
-The repository releases one product: the `odv_tools` Blender extension (#3).
-Its version is `version` in `blender_manifest.toml`, follows semantic versioning, and is tagged `vX.Y.Z` on `main`.
-Tools that run inside Rhino or Archicad are not part of the extension; they will get their own release form when they exist.
+The repository releases odv tools: the `odv_tools` Blender extension (#3) and, from 0.1.0 on, the Archicad add-on *Send to Blender* (`archicad/send_to_blender/`, #15), together and under one version.
+That version is `version` in `blender_manifest.toml` and in `archicad/send_to_blender/config.json`, follows semantic versioning, and is tagged `vX.Y.Z` on `main`.
+Tools that run inside Rhino would be added the same way when they exist.
 
 ## Steps
 
 1. Everything for the release is on `main`, and `CHANGELOG.md` lists it under *Unreleased*.
-2. Set `version` in `blender_manifest.toml` to `X.Y.Z`. Rename the *Unreleased* section of `CHANGELOG.md` to `X.Y.Z (YYYY-MM-DD)` and start a new, empty *Unreleased* section. Update the documented state in `STATUS.md`.
+2. Set `version` in `blender_manifest.toml` and in `archicad/send_to_blender/config.json` to `X.Y.Z`. Rename the *Unreleased* section of `CHANGELOG.md` to `X.Y.Z (YYYY-MM-DD)` and start a new, empty *Unreleased* section. Update the documented state in `STATUS.md`.
 3. Validate and build from the repository root:
 
    ```sh
@@ -20,7 +20,7 @@ Tools that run inside Rhino or Archicad are not part of the extension; they will
    Check the contents with `unzip -l dist/odv_tools-X.Y.Z.zip`: no `AGENTS.md`, `CLAUDE.md`, `STATUS.md`, `CHANGELOG.md` or `docs/`.
 4. Install the zip in Blender (*Edit › Preferences › Add-ons*, ˅ menu at the top right, *Install from Disk…*) and run each tool on a real project file. Record the check in `STATUS.md` with the date, Blender version and commit.
 5. The owner commits (`[release] vX.Y.Z`), tags that commit `vX.Y.Z` (in Fork: right-click the commit, *New Tag…*) and pushes `main` with the tag.
-6. The tag starts `.github/workflows/release.yml`, which publishes the release; nothing is uploaded by hand. It checks that the tag, `blender_manifest.toml`, the Documented state line of `STATUS.md` and a `## X.Y.Z (YYYY-MM-DD)` section of `CHANGELOG.md` agree; validates and builds the zip with a pinned Blender; checks the zip's contents; publishes the GitHub release `odv tools X.Y.Z` with the `CHANGELOG.md` section and the zip, as a normal release; and publishes the extension repository `https://blender.odv.hu/index.json` on GitHub Pages, from which Blender offers the update.
+6. The tag starts `.github/workflows/release.yml`, which publishes the release; nothing is uploaded by hand. It builds the Archicad add-on for Windows (required) and macOS (left out if it fails) on GitHub's runners with the add-on ID from the repository secrets `ARCHICAD_MDID_DEVELOPER` and `ARCHICAD_MDID_LOCAL` (*Settings › Secrets and variables › Actions*, set once by the owner), and attaches `SendToBlender-X.Y.Z-Archicad30-Windows.zip` and `-macOS.zip` to the release. It checks that the tag, `blender_manifest.toml`, the add-on's `config.json`, the Documented state line of `STATUS.md` and a `## X.Y.Z (YYYY-MM-DD)` section of `CHANGELOG.md` agree; validates and builds the zip with a pinned Blender; checks the zip's contents; publishes the GitHub release `odv tools X.Y.Z` with the `CHANGELOG.md` section and the zip, as a normal release; and publishes the extension repository `https://blender.odv.hu/index.json` on GitHub Pages, from which Blender offers the update.
 
 If the workflow fails, fix the cause on `main` and run it by hand from the *Actions* tab (*Release › Run workflow*) with the existing tag.
 The run builds the tagged commit, not `main`: when the fix is in the released files (for example a version not set in step 2) rather than in the workflow, commit the fix, move the tag to that commit and push the tag again (in Fork: delete the tag locally and on `origin`, tag the new commit, push it), which starts the workflow by itself. Move a tag only while no GitHub release exists for it.

@@ -19,12 +19,14 @@ The tools appear in the 3D Viewport sidebar (N), on the *odv* tab.
 
 **From a file** (no updates): download `odv_tools-X.Y.Z.zip` from the [Releases](https://github.com/odv-hu/blender/releases) page, then in *Edit › Preferences › Add-ons* click the ˅ menu at the top right and choose *Install from Disk…*.
 
+**The Archicad add-on** [Send to Blender](archicad/send_to_blender/) (Archicad 30): download `SendToBlender-X.Y.Z-Archicad30-Windows.zip` (or `-macOS.zip`) from the same release, unzip it, and add `SendToBlender.apx` (`SendToBlender.bundle` on macOS) in Archicad under *Options › Add-On Manager*. Use the add-on and the extension of the same version.
+
 ## Tools
 
 | Tool | From | What it does |
 | --- | --- | --- |
 | [Archicad FBX Updater](archicad/fbx_model_update/) | Archicad | Updates the Archicad model in a Blender scene from a new FBX export, or from the model Send to Blender sent, and keeps the materials, pass indices and modifiers set up in Blender. |
-| [Send to Blender](archicad/send_to_blender/) | Archicad | An Archicad 30 add-on (Windows, built from source): one click sends the 3D window's model to Blender, where the updater finds it without picking a file. Not part of the extension. |
+| [Send to Blender](archicad/send_to_blender/) | Archicad | An Archicad 30 add-on (Windows, macOS): one click sends the 3D window's model to Blender, where the updater finds it without picking a file. Released with the extension, as a zip of its own on each release. |
 | [Material ID](blender/material_id/) | Blender | Gives every material a fixed flat colour in its own render pass, for masks in post-production. |
 | [Post-production output](blender/post_output/) | Blender | Per camera, a final-look 16-bit beauty, the material ID file and both as one layered PSD. Built around the third-party camera add-on [Photographer](https://sites.google.com/view/photographer-5-documentation/) and its render queue. |
 

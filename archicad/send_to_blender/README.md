@@ -3,7 +3,7 @@
 Sends the model of Archicad's 3D window to Blender with one click, for the [Archicad FBX Updater](../fbx_model_update/) of the odv tools.
 It replaces *File › Save As › FBX*, the folder browser and picking the file in Blender: in Blender, the updater finds the model by the project's name, and you press *Update* when you want the change.
 
-An Archicad add-on for **Archicad 30**, written in C++ with Graphisoft's API Development Kit. It is not part of the Blender extension. Windows builds are attached to the GitHub releases tagged `send_to_blender-X.Y.Z`; for macOS, or to change it, build it yourself (see [Build](#build)).
+An Archicad add-on for **Archicad 30**, written in C++ with Graphisoft's API Development Kit. It is not part of the Blender extension. From odv tools 0.1.0 on, every release of the repository carries it, under the same version as the extension: `SendToBlender-X.Y.Z-Archicad30-Windows.zip` and, where the build succeeded, `-macOS.zip`. To change it, build it yourself (see [Build](#build)).
 
 ## Use
 
@@ -95,7 +95,7 @@ The bundle is signed only for this Mac (ad hoc), which is how Xcode builds by de
 
 ## Limitations
 
-- Built and used on Windows. The macOS build has not been tried yet (see [macOS](#macos)).
+- Built and used on Windows. The macOS build (from the release, or built yourself, see [macOS](#macos)) has not been tried in Archicad yet.
 - Archicad and Blender on the same computer: Blender looks for the model in that computer's temp folder.
 - Archicad 30 only, as built. Another version needs `--acVersion` and possibly changes to the code.
 - Sun, cameras and lights are not sent (#14).
