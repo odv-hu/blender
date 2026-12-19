@@ -5,6 +5,8 @@ Versions follow semantic versioning; tags are `vX.Y.Z` on `main` (see `docs/RELE
 
 ## Unreleased
 
+## 0.1.2 (2026-12-19)
+
 ### Added
 
 - *Send* in Archicad now switches to Blender: Send to Blender brings the window of the Blender whose scene follows the project to the front, and the updater opens its dialog there, so *Update* is the only click left. *Open the update when sent* in the updater's panel, on by default; nothing changes in the scene until *Update*.
