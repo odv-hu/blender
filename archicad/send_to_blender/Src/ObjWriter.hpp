@@ -2,6 +2,12 @@
 //
 // Standard C++ only, so that it can be tested without Archicad. The text is
 // handed to a sink in chunks, so a large model never sits in memory whole.
+//
+// Grouped by surface (the default), the faces are held per material and
+// written at the end, one OBJ object per surface: Blender then creates a few
+// dozen objects instead of one per element, which on a model of 9905
+// elements makes the update in Blender about twice as fast. Vertices, UVs
+// and normals are written as they come; their indices are global in OBJ.
 
 #ifndef ODV_OBJWRITER_HPP
 #define ODV_OBJWRITER_HPP
@@ -33,9 +39,11 @@ public:
 	using Sink = std::function<bool (const char* data, std::size_t size)>;
 
 	// mtlFileName: written as `mtllib`, a name next to the OBJ.
-	ObjWriter (Sink sink, const std::string& mtlFileName, const std::string& comment);
+	// groupBySurface: one object per material (faces held until Finish);
+	// otherwise one object per BeginObject, in the order written.
+	ObjWriter (Sink sink, const std::string& mtlFileName, const std::string& comment, bool groupBySurface = true);
 
-	void			BeginObject (const std::string& name);
+	void			BeginObject (const std::string& name);		// ignored when grouping by surface
 	void			UseMaterial (const std::string& name);
 	std::uint64_t	AddVertex (double x, double y, double z);
 	std::uint64_t	AddUV (double u, double v);
@@ -54,8 +62,18 @@ private:
 	void	Number (double value);
 	void	Flush ();
 
+	struct SurfaceFaces {
+		std::string		name;
+		std::string		faces;
+	};
+
+	std::string&	FaceText ();	// where the next face line goes
+
 	Sink			sink;
+	bool			grouped = true;
 	std::string		buffer;
+	std::vector<SurfaceFaces>	surfaces;		// grouped: faces per material, in order of first use
+	std::size_t		currentSurface = 0;
 	std::string		currentMaterial;
 	bool			hasMaterial = false;
 	bool			failed = false;

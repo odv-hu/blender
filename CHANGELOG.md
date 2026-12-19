@@ -5,6 +5,11 @@ Versions follow semantic versioning; tags are `vX.Y.Z` on `main` (see `docs/RELE
 
 ## Unreleased
 
+### Changed
+
+- Archicad FBX Updater: large models update several times faster. The import goes straight into the *Temp* collection instead of moving every imported object there afterwards, which took time growing with the square of their number: on a model of 9905 elements, 690,000 faces, the update took 19 to 22 s, now 5 to 9 s with an FBX or an element-wise OBJ (headless measurement, 2 CPU cores).
+- Send to Blender (Archicad add-on): the model is written with one object per surface instead of one per element, so Blender creates a few dozen objects instead of thousands; the same model then updates in about 2.5 s. Element GUIDs are no longer written as object names.
+
 ## 0.1.0 (2026-12-19)
 
 From this version on, each release carries the Blender extension and the Archicad add-on *Send to Blender* together, with one version: the extension zip, and the add-on for Archicad 30 built for Windows and, where that build succeeds, macOS.

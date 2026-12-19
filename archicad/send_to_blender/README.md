@@ -38,7 +38,7 @@ Characters Windows does not allow in file names become `_` in `<project>`. Two p
 
 The model is a plain OBJ (Z up, metres, Archicad's own coordinates):
 
-- one object per Archicad element, named by its GUID; the updater regroups the faces into one object per surface, as with an FBX;
+- one object per surface, named after it, with the faces of every element that uses it: Blender then creates a few dozen objects instead of one per element (on a model of 9905 elements, the update takes about 2.5 s instead of 5 to 8 s);
 - each face is one of Archicad's convex polygons (no extra triangles), with `usemtl` set to the surface's name, exactly as in Archicad;
 - Archicad's texture coordinates where Archicad has them, in metres along the surface (a texture's real-world size is set in its Blender material, as with the updater's world box UVs), and Archicad's normals at every corner (smooth where Archicad shades smooth);
 - the MTL gives each surface its colour and transparency, for surfaces new in Blender.
@@ -99,5 +99,5 @@ The bundle is signed only for this Mac (ad hoc), which is how Xcode builds by de
 - Archicad and Blender on the same computer: Blender looks for the model in that computer's temp folder.
 - Archicad 30 only, as built. Another version needs `--acVersion` and possibly changes to the code.
 - Sun, cameras and lights are not sent (#14).
-- Element GUIDs are written as object names, but the updater does not use them yet: it matches by surface, as with an FBX (#13).
+- Element GUIDs are not sent: the model is grouped by surface, and the updater matches by surface, as with an FBX. A per-element update (#13) would need them sent another way.
 - Textures are not sent; materials are set up in Blender, as with an FBX.

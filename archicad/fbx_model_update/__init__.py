@@ -128,17 +128,52 @@ def removed_collection(target, create=False):
 
 
 def move_exclusively(obj, target):
-    if obj.name not in target.objects:
+    cols = obj.users_collection
+    if len(cols) == 1 and cols[0] == target:
+        return
+    if target not in cols:
         target.objects.link(obj)
-    for col in list(obj.users_collection):
+    for col in list(cols):
         if col != target:
             col.objects.unlink(obj)
 
 
-def import_fbx(filepath):
+def layer_collection_of(layer_collection, collection):
+    """The view layer's entry for `collection`, searched below `layer_collection`."""
+    if layer_collection.collection == collection:
+        return layer_collection
+    for child in layer_collection.children:
+        found = layer_collection_of(child, collection)
+        if found is not None:
+            return found
+    return None
+
+
+def import_fbx(filepath, collection=None):
     """Returns the objects the import created. Handles both FBX importers, and
     the OBJ that the Archicad add-on Send to Blender writes (#15): Archicad's
-    coordinates as they are, Z up, one object per element."""
+    coordinates as they are, Z up, one object per element.
+
+    With `collection`, the importer puts the objects straight into it (it is
+    made the active collection for the import). Moving thousands of objects
+    there one by one afterwards costs time that grows with the square of
+    their number: 19 s of a 25 s update for 9905 elements."""
+    view_layer = bpy.context.view_layer
+    previous = view_layer.active_layer_collection if view_layer else None
+    entry = layer_collection_of(view_layer.layer_collection, collection) if view_layer and collection else None
+    if entry is not None:
+        view_layer.active_layer_collection = entry
+    try:
+        return _import(filepath)
+    finally:
+        if entry is not None and previous is not None:
+            try:
+                view_layer.active_layer_collection = previous
+            except (ReferenceError, TypeError, ValueError):
+                pass
+
+
+def _import(filepath):
     before = set(bpy.data.objects)
     if filepath.lower().endswith(".obj"):
         bpy.ops.wm.obj_import(filepath=filepath, forward_axis='Y', up_axis='Z',
@@ -366,6 +401,13 @@ def bucket_by_material(objects, temp_col):
     data = {o.data for o in meshes}
     bpy.data.batch_remove(meshes)
     bpy.data.batch_remove([d for d in data if d.users == 0])
+    # An import with one object per surface (Send to Blender's OBJ) has used the
+    # surface names; now they are free for the new objects and meshes.
+    for name, obj in result.items():
+        if obj.name != name:
+            obj.name = name
+        if obj.data.name != name:
+            obj.data.name = name
     return result
 
 
@@ -739,9 +781,14 @@ def prepare(scene, report=None):
     # by name: a freed datablock's address can be reused by a new one
     plan.data_before = {kind: {d.name_full for d in getattr(bpy.data, kind)} for kind in DATA_KINDS}
 
-    imported = import_fbx(path)
+    imported = import_fbx(path, temp)
+    # The importer has put them into temp; move only any it put elsewhere. Asking
+    # each object for its collections (obj.users_collection) searches every
+    # collection, which is slow for thousands of objects.
+    in_temp = set(temp.objects)
     for obj in imported:
-        move_exclusively(obj, temp)
+        if obj not in in_temp:
+            move_exclusively(obj, temp)
 
     dedupe_materials(imported)
     incoming = bucket_by_material(imported, temp)

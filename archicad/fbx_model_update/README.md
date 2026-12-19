@@ -14,7 +14,7 @@ The settings saved in `.blend` files (FBX path, collections, options) keep worki
 
 With the Archicad add-on [Send to Blender](../send_to_blender/) (Archicad 30, Windows), the model does not need to be saved as an FBX and picked here: set **Source** to **Archicad**, choose the project from the list of projects sent so far, and press **Update model from Archicad** whenever you want the change.
 Each update reads the project's last model; the add-on says where it is in a note in the temp folder, so the scene keeps working wherever the add-on wrote the model.
-Everything below works the same with either source. The add-on writes an OBJ, which the updater imports with Archicad's coordinates unchanged, one object per element, regrouped by surface as with an FBX.
+Everything below works the same with either source. The add-on writes an OBJ with one object per surface, which the updater imports with Archicad's coordinates unchanged.
 
 ## Export from Archicad
 
@@ -45,7 +45,7 @@ Their settings are not needed: materials are set up in Blender.
 *Update model from FBX* stays greyed out until an FBX file is selected.
 Every field and button explains itself in its tooltip.
 
-**Update model from FBX** imports the file and regroups it into one object per material, named after the material, which is the Archicad surface: the faces of every element with that material, in world coordinates, with their UV maps, normals and other mesh attributes. This works on the mesh data directly (#16), not through Blender's join and separate operators, so it does not depend on the active window, view layer or selection, and on a synthetic import of 6000 elements it takes 10 s instead of 55 s.
+**Update model from FBX** imports the file straight into the *Temp* collection and regroups it into one object per material, named after the material, which is the Archicad surface: the faces of every element with that material, in world coordinates, with their UV maps, normals and other mesh attributes. This works on the mesh data directly (#16), not through Blender's join and separate operators, so it does not depend on the active window, view layer or selection, and on a synthetic import of 6000 elements it takes 10 s instead of 55 s.
 Then it compares these with the objects in the target collection by surface.
 Each object stores its surface in the custom property `odv_surface`, so the match does not depend on the object's name: when the name is already taken elsewhere in the file, Blender names the object `Paint - Sand Beige.001`, and it is still updated in place.
 Objects from earlier versions, without the property, are matched by their name without the `.001` suffix.

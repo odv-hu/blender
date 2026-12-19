@@ -60,8 +60,9 @@ std::string ObjWriter::CleanName (const std::string& name)
 }
 
 
-ObjWriter::ObjWriter (Sink sinkIn, const std::string& mtlFileName, const std::string& comment) :
-	sink (std::move (sinkIn))
+ObjWriter::ObjWriter (Sink sinkIn, const std::string& mtlFileName, const std::string& comment, bool groupBySurface) :
+	sink (std::move (sinkIn)),
+	grouped (groupBySurface)
 {
 	buffer.reserve (FlushSize + 4096);
 	buffer += "# " + CleanName (comment) + "\n";
@@ -85,8 +86,22 @@ void ObjWriter::Number (double value)
 }
 
 
+std::string& ObjWriter::FaceText ()
+{
+	if (!grouped)
+		return buffer;
+	if (surfaces.empty ()) {			// faces before any material
+		surfaces.push_back ({ std::string (), std::string () });
+		currentSurface = 0;
+	}
+	return surfaces[currentSurface].faces;
+}
+
+
 void ObjWriter::BeginObject (const std::string& name)
 {
+	if (grouped)
+		return;
 	buffer += "o ";
 	buffer += CleanName (name);
 	buffer += '\n';
@@ -100,6 +115,16 @@ void ObjWriter::UseMaterial (const std::string& name)
 		return;
 	currentMaterial = name;
 	hasMaterial = true;
+	if (grouped) {
+		std::string clean = CleanName (name);
+		std::size_t i = 0;
+		while (i < surfaces.size () && surfaces[i].name != clean)
+			++i;
+		if (i == surfaces.size ())
+			surfaces.push_back ({ clean, std::string () });
+		currentSurface = i;
+		return;
+	}
 	buffer += "usemtl ";
 	buffer += CleanName (name);
 	buffer += '\n';
@@ -159,26 +184,27 @@ void ObjWriter::AddFace (const std::vector<Corner>& corners)
 		withUV = withUV && c.vt != 0;
 		withNormal = withNormal && c.vn != 0;
 	}
-	buffer += 'f';
+	std::string& out = FaceText ();
+	out += 'f';
 	char buf[32];
 	for (const Corner& c : corners) {
-		buffer += ' ';
+		out += ' ';
 		std::to_chars_result res = std::to_chars (buf, buf + sizeof (buf), c.v);
-		buffer.append (buf, static_cast<std::size_t> (res.ptr - buf));
+		out.append (buf, static_cast<std::size_t> (res.ptr - buf));
 		if (withUV || withNormal) {
-			buffer += '/';
+			out += '/';
 			if (withUV) {
 				res = std::to_chars (buf, buf + sizeof (buf), c.vt);
-				buffer.append (buf, static_cast<std::size_t> (res.ptr - buf));
+				out.append (buf, static_cast<std::size_t> (res.ptr - buf));
 			}
 			if (withNormal) {
-				buffer += '/';
+				out += '/';
 				res = std::to_chars (buf, buf + sizeof (buf), c.vn);
-				buffer.append (buf, static_cast<std::size_t> (res.ptr - buf));
+				out.append (buf, static_cast<std::size_t> (res.ptr - buf));
 			}
 		}
 	}
-	buffer += '\n';
+	out += '\n';
 	++faces;
 	if (buffer.size () >= FlushSize)
 		Flush ();
@@ -188,6 +214,19 @@ void ObjWriter::AddFace (const std::vector<Corner>& corners)
 bool ObjWriter::Finish ()
 {
 	Flush ();
+	for (SurfaceFaces& surface : surfaces) {
+		if (surface.faces.empty ())
+			continue;
+		if (!surface.name.empty ()) {
+			buffer += "o " + surface.name + "\n";
+			buffer += "usemtl " + surface.name + "\n";
+		}
+		Flush ();
+		if (!failed && !sink (surface.faces.data (), surface.faces.size ()))
+			failed = true;
+		std::string ().swap (surface.faces);		// free it now
+	}
+	surfaces.clear ();
 	return !failed;
 }
 

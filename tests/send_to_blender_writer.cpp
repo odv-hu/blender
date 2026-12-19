@@ -50,7 +50,7 @@ static void UnitChecks ()
 	Check ("file name: never empty", SafeFileName ("") == "Untitled");
 
 	std::string out;
-	ObjWriter w ([&out] (const char* d, std::size_t n) { out.append (d, n); return true; }, "m.mtl", "test");
+	ObjWriter w ([&out] (const char* d, std::size_t n) { out.append (d, n); return true; }, "m.mtl", "test", false);
 	w.BeginObject ("e1");
 	w.UseMaterial ("Paint");
 	std::uint64_t a = w.AddVertex (0, 0, 0), b = w.AddVertex (1, 0, 0), c = w.AddVertex (1, 1, 0);
@@ -64,8 +64,29 @@ static void UnitChecks ()
 	std::string expected =
 		"# test\nmtllib m.mtl\no e1\nusemtl Paint\nv 0 0 0\nv 1 0 0\nv 1 1 0\nvn 0 0 1\n"
 		"f 1//1 2//1 3//1\nvt 0.5 0.25\nf 1/1 2/1 3/1\nf 1//1 2//1 3//1\n";
-	Check ("writer: text", out == expected, out);
+	Check ("writer, one object per element: text", out == expected, out);
 	Check ("writer: counts", w.VertexCount () == 3 && w.FaceCount () == 3);
+
+	// grouped by surface: vertices as they come, then one object per material with its faces
+	std::string g;
+	ObjWriter gw ([&g] (const char* d, std::size_t n) { g.append (d, n); return true; }, "m.mtl", "test");
+	gw.BeginObject ("e1");			// ignored
+	gw.UseMaterial ("Paint");
+	std::uint64_t p1 = gw.AddVertex (0, 0, 0), p2 = gw.AddVertex (1, 0, 0), p3 = gw.AddVertex (1, 1, 0);
+	gw.AddFace ({ { p1, 0, 0 }, { p2, 0, 0 }, { p3, 0, 0 } });
+	gw.UseMaterial ("Glass");
+	gw.AddFace ({ { p3, 0, 0 }, { p2, 0, 0 }, { p1, 0, 0 } });
+	gw.BeginObject ("e2");
+	gw.UseMaterial ("Paint");
+	std::uint64_t p4 = gw.AddVertex (2, 0, 0);
+	gw.AddFace ({ { p2, 0, 0 }, { p4, 0, 0 }, { p3, 0, 0 } });
+	Check ("writer, grouped: finished", gw.Finish ());
+	std::string expectedGrouped =
+		"# test\nmtllib m.mtl\nv 0 0 0\nv 1 0 0\nv 1 1 0\nv 2 0 0\n"
+		"o Paint\nusemtl Paint\nf 1 2 3\nf 2 4 3\n"
+		"o Glass\nusemtl Glass\nf 3 2 1\n";
+	Check ("writer, grouped by surface: text", g == expectedGrouped, g);
+	Check ("writer, grouped: counts", gw.VertexCount () == 4 && gw.FaceCount () == 3);
 
 	bool failed = false;
 	ObjWriter broken ([] (const char*, std::size_t) { return false; }, "m.mtl", "test");
