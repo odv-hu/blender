@@ -1,13 +1,17 @@
 # Changelog
 
-User-visible changes to the odv tools extension.
+User-visible changes to odv tools: the Blender extension and, from 0.1.0 on, the Archicad add-on *Send to Blender* released with it under the same version.
 Versions follow semantic versioning; tags are `vX.Y.Z` on `main` (see `docs/RELEASING.md`).
 
 ## Unreleased
 
+## 0.1.0 (2026-12-19)
+
+From this version on, each release carries the Blender extension and the Archicad add-on *Send to Blender* together, with one version: the extension zip, and the add-on for Archicad 30 built for Windows and, where that build succeeds, macOS.
+
 ### Changed
 
-- Send to Blender (Archicad add-on 0.2.0, not part of the extension): the palette is a dockable row of three icon buttons, *Send*, *Settings* (the *Keep next to the project file* option, where the next send goes, the last result) and *Clear temp folder* (deletes the add-on's files in the temp folder after asking). The same three actions are menu commands with icons under *File › Interoperability › Send to Blender*, so they can go on a toolbar, for example next to Quick Layers. Errors are shown in a message. The add-on can be built for macOS as well (not tried yet): there it uses the per-user temp folder that Blender reads.
+- Send to Blender (Archicad add-on): the palette is a dockable row of three icon buttons, *Send*, *Settings* (the *Keep next to the project file* option, where the next send goes, the last result) and *Clear temp folder* (deletes the add-on's files in the temp folder after asking). The same three actions are menu commands with icons under *File › Interoperability › Send to Blender*, so they can go on a toolbar, for example next to Quick Layers. Errors are shown in a message. The add-on is built for macOS as well (not yet tried in Archicad): there it uses the per-user temp folder that Blender reads.
 
 ## 0.0.9 (2026-12-19)
 
