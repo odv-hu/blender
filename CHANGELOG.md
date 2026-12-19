@@ -5,6 +5,8 @@ Versions follow semantic versioning; tags are `vX.Y.Z` on `main` (see `docs/RELE
 
 ## Unreleased
 
+## 0.1.1 (2026-12-19)
+
 ### Changed
 
 - Archicad FBX Updater: large models update several times faster. The import goes straight into the *Temp* collection instead of moving every imported object there afterwards, which took time growing with the square of their number: on a model of 9905 elements, 690,000 faces, the update took 19 to 22 s, now 5 to 9 s with an FBX or an element-wise OBJ (headless measurement, 2 CPU cores).
