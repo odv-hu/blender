@@ -1,8 +1,10 @@
 // odv Send to Blender: the add-on's entry points.
 //
-// Window > Palettes > Send to Blender opens the palette; File >
-// Interoperability > Send to Blender sends straight away (give it a keyboard
-// shortcut in Options > Work Environment > Keyboard Shortcuts).
+// Window > Palettes > Send to Blender Palette opens the palette. File >
+// Interoperability > Send to Blender holds the same three actions as menu
+// commands with icons, to put on a toolbar of your own (Options > Work
+// Environment > Toolbars), for example next to Quick Layers, or to give a
+// keyboard shortcut.
 
 #include "APIEnvir.h"
 #include "ACAPinc.h"
@@ -19,7 +21,12 @@ GSErrCode MenuCommandHandler (const API_MenuParams* menuParams)
 			odv::SendPalette::Toggle ();
 			break;
 		case ID_MENU_SEND:
-			odv::SendPalette::SendFromMenu ();
+			switch (menuParams->menuItemRef.itemIndex) {
+				case 1:		odv::SendNow ();				break;
+				case 2:		odv::ShowSettings ();			break;
+				case 3:		odv::ClearTempFolderAsk ();		break;
+				default:	break;
+			}
 			break;
 		default:
 			break;
@@ -42,7 +49,7 @@ GSErrCode RegisterInterface (void)
 {
 	GSErrCode err = ACAPI_MenuItem_RegisterMenu (ID_MENU_PALETTE, ID_PROMPT_PALETTE, MenuCode_Palettes, MenuFlag_Default);
 	if (err == NoError)
-		err = ACAPI_MenuItem_RegisterMenu (ID_MENU_SEND, ID_PROMPT_SEND, MenuCode_Interoperability, MenuFlag_Default);
+		err = ACAPI_MenuItem_RegisterMenu (ID_MENU_SEND, 0, MenuCode_Interoperability, MenuFlag_Default);
 	return err;
 }
 

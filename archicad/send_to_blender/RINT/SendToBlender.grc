@@ -7,32 +7,55 @@
 /* [  2] */		"Sends the model of the 3D window to Blender in one click, for the Archicad updater of the odv tools."
 }
 
+/* ^E codes: windows the command works in. ^<number>: the 'GICN' icon of the command,
+   shown when it is put on a toolbar (Options > Work Environment > Toolbars). */
 'STR#' ID_MENU_PALETTE "Palette menu item" {
-/* [  1] */		"Send to Blender^E3^ES^EE^EI^ED^EW^EL"
+/* [  1] */		"Send to Blender Palette^E3^ES^EE^EI^ED^EW^EL"
 }
 
 'STR#' ID_PROMPT_PALETTE "Palette menu prompt" {
 /* [  1] */		"Shows or hides the Send to Blender palette"
 }
 
-'STR#' ID_MENU_SEND "Send menu item" {
-/* [  1] */		"Send to Blender^E3^ES^EE^EI^ED^EW^EL"
+'STR#' ID_MENU_SEND "File > Interoperability > Send to Blender" {
+/* [  1] */		"Send to Blender"
+/* [  2] */			"Send to Blender^E3^ES^EE^EI^ED^EW^EL^32700"
+/* [  3] */			"Send to Blender Settings...^E3^ES^EE^EI^ED^EW^EL^32701"
+/* [  4] */			"Clear Send to Blender Temp Folder...^E3^ES^EE^EI^ED^EW^EL^32702"
 }
 
-'STR#' ID_PROMPT_SEND "Send menu prompt" {
-/* [  1] */		"Sends the model of the 3D window to Blender"
-}
-
-'GDLG' ID_PALETTE Palette | topCaption | close   0   0  280  116  "Send to Blender" {
-/* [  1] */ Button		 10   10  260   30	LargePlain  "Send to Blender"
-/* [  2] */ CheckBox	 10   48  260   18	LargePlain  "Keep next to the project file"
-/* [  3] */ LeftText	 10   72  260   18	SmallPlain  vCenter  ""
-/* [  4] */ LeftText	 10   92  260   18	SmallPlain  vCenter  ""
+/* The palette: three icon buttons in a row, its grip on the left like a toolbar, so that it docks in the
+   horizontal strips (next to Quick Layers) as well as in the side docks; it grows only sideways. */
+'GDLG' ID_PALETTE Palette | leftCaption | close | hGrow   0   0  104   34  "Send to Blender" {
+/* [  1] */ IconButton	  4    4   30   26	ID_ICON_SEND
+/* [  2] */ IconButton	 37    4   30   26	ID_ICON_SETTINGS
+/* [  3] */ IconButton	 70    4   30   26	ID_ICON_CLEAR
 }
 
 'DLGH' ID_PALETTE DLG_SendToBlender_Palette {
-1	"Send to Blender"							Button_0
+1	"Send to Blender: write the model of the 3D window for Blender"		IconButton_0
+2	"Settings, and the result of the last send"					IconButton_1
+3	"Clear the temp folder: delete the models and notes sent so far"	IconButton_2
+}
+
+'GDLG' ID_SETTINGS_DLG Modal   40   40  460  212  "Send to Blender" {
+/* [  1] */ Button		360  176   90   24	LargePlain  "Close"
+/* [  2] */ CheckBox	 10   10  440   18	LargePlain  "Keep next to the project file (instead of the temp folder)"
+/* [  3] */ LeftText	 10   38  440   16	SmallPlain  vCenter  "The next send goes to:"
+/* [  4] */ LeftText	 10   56  440   32	SmallPlain  ""
+/* [  5] */ LeftText	 10  100  440   16	SmallPlain  vCenter  "Last:"
+/* [  6] */ LeftText	 10  118  440   16	SmallPlain  vCenter  ""
+/* [  7] */ LeftText	 10  136  440   32	SmallPlain  ""
+/* [  8] */ Separator	 10  170  440    2
+}
+
+'DLGH' ID_SETTINGS_DLG DLG_SendToBlender_Settings {
+1	"Close"												Button_0
 2	"Write the model next to the .pln instead of the temp folder"	CheckBox_0
-3	"Result of the last send"					LeftText_0
-4	"The file written"							LeftText_1
+3	""													LeftText_0
+4	"Where the next send writes the model"				LeftText_1
+5	""													LeftText_2
+6	"The last send or clean-up in this session"			LeftText_3
+7	"The file written"									LeftText_4
+8	""													Separator_0
 }

@@ -3,17 +3,18 @@
 Sends the model of Archicad's 3D window to Blender with one click, for the [Archicad FBX Updater](../fbx_model_update/) of the odv tools.
 It replaces *File › Save As › FBX*, the folder browser and picking the file in Blender: in Blender, the updater finds the model by the project's name, and you press *Update* when you want the change.
 
-An Archicad add-on for **Archicad 30 on Windows**, written in C++ with Graphisoft's API Development Kit. It is not part of the Blender extension; it has to be built once (see [Build](#build)).
+An Archicad add-on for **Archicad 30**, written in C++ with Graphisoft's API Development Kit. It is not part of the Blender extension. Windows builds are attached to the GitHub releases tagged `send_to_blender-X.Y.Z`; for macOS, or to change it, build it yourself (see [Build](#build)).
 
 ## Use
 
 **In Archicad**
 
-- *Window › Palettes › Send to Blender* opens the palette:
-  - **Send to Blender** writes the model.
-  - **Keep next to the project file**: write the model next to the `.pln`, as `<project>_blender.obj`, instead of the temp folder. Remembered between sessions. A project without a file of its own (untitled, Teamwork) always goes to the temp folder; the palette says so.
-  - Below: the result of the last send (elements, surfaces, time taken) and the file written.
-- *File › Interoperability › Send to Blender* sends without the palette. Give it a keyboard shortcut in *Options › Work Environment › Keyboard Shortcuts* to send with one key.
+- *Window › Palettes › Send to Blender Palette* opens the palette, a row of three icon buttons. Like any add-on palette it docks only in the side docks (with the Info Box and the other palettes); for the buttons in a toolbar strip, see the menu commands below:
+  - **Send** (box with an arrow) writes the model. If something goes wrong, a message says why; while it writes, a progress window offers *Cancel*.
+  - **Settings** (sliders) opens a dialog with **Keep next to the project file** (write the model next to the `.pln`, as `<project>_blender.obj`, instead of the temp folder; remembered between sessions), where the next send goes, and the result of the last send in this session: elements, surfaces, time taken and the file written. A project without a file of its own (untitled, Teamwork) always goes to the temp folder; the dialog says so.
+  - **Clear temp folder** (bin) deletes the models, materials and notes Send to Blender left in the temp folder, for every project, after asking. Blender scenes that follow those projects find nothing until the next send. Models kept next to project files are not touched.
+- *File › Interoperability › Send to Blender* holds the same three actions as menu commands with the same icons: *Send to Blender*, *Send to Blender Settings…* and *Clear Send to Blender Temp Folder…*.
+  To have them as buttons next to Quick Layers or anywhere among the toolbars: *Options › Work Environment › Toolbars*, make a new toolbar (or pick one), find the three commands under *File › Interoperability › Send to Blender* in the menu tree on the left, add them, and confirm; then show the toolbar (*Window › Toolbars*) and drag it where you want it. A keyboard shortcut works the same way, in *Keyboard Shortcuts*.
 
 What is sent is what the 3D window shows (its filter, the layers shown, a marquee, cutting planes), as with *Save As › FBX*. If another window is in front, the 3D window comes forward while the model is written and the previous window comes back afterwards. A progress window shows the elements written, and *Cancel* stops the send without writing anything.
 
@@ -29,9 +30,9 @@ The line under the project says when it was last sent and what it holds. The sce
 
 | | |
 | --- | --- |
-| Model (default) | `%TEMP%\odv\archicad\<project>.obj` and `.mtl`, overwritten by each send |
+| Model (default) | `<temp>\odv\archicad\<project>.obj` and `.mtl`, overwritten by each send; `<temp>` is `%TEMP%` on Windows and the per-user temp folder on macOS (`$TMPDIR`, under `/var/folders/`), where Blender looks |
 | Model (*Keep*) | `<folder of the .pln>\<project>_blender.obj` and `.mtl` |
-| Note for Blender | `%TEMP%\odv\archicad\<project>.json`, always: the project's name, the path of the model, when it was sent, how many elements, surfaces and faces |
+| Note for Blender | `<temp>\odv\archicad\<project>.json`, always: the project's name, the path of the model, when it was sent, how many elements, surfaces and faces |
 
 Characters Windows does not allow in file names become `_` in `<project>`. Two projects of the same name share one note: the last one sent wins.
 
@@ -46,6 +47,10 @@ Invisible polygons are left out. A polygon or element Archicad cannot hand over 
 
 ## Build
 
+Archicad and Blender must run on the same computer, since Blender finds the model through the temp folder.
+
+### Windows
+
 Once, on the Windows machine with Archicad 30 (or any Windows machine):
 
 1. Install **Visual Studio 2022 or 2026 Community** (free) with the workload *Desktop development with C++*; in *Individual components*, make sure the **MSVC v143** build tools are ticked (Archicad 30 add-ons are built with the v143 toolset). This brings CMake. Install **Python** 3.10 or newer and **Git**.
@@ -55,7 +60,7 @@ Once, on the Windows machine with Archicad 30 (or any Windows machine):
    git clone https://github.com/GRAPHISOFT/archicad-addon-cmake-tools Tools
    git -C Tools checkout 542e0899f976237a594c7df9caf75041b6063e34
    ```
-3. Register as an Archicad API developer (free) on Graphisoft's API site, create an add-on ID there, and put your developer ID and the add-on's local ID into `Src\MDIDLocal.hpp` (git-ignored):
+3. Register as an Archicad API developer (free) on Graphisoft's API site, create an add-on ID there, and put your developer ID and the add-on's local ID into `Src\MDIDLocal.hpp` (git-ignored, so on every machine you build on):
 
    ```cpp
    #define ODV_MDID_DEVELOPER 123456789
@@ -71,11 +76,27 @@ Once, on the Windows machine with Archicad 30 (or any Windows machine):
    If the download fails (for example with `CERTIFICATE_VERIFY_FAILED`), download `API.Development.Kit.WIN.30.3000.zip` and `LP_XMLConverter.WIN.30.3000.zip` from the 30.3000 release of Graphisoft's `archicad-api-devkit` repository on GitHub, unpack the first into `Build\DevKit\APIDevKit-30` and the second into `Build\DevKit\APIDevKit-30\Support\LP_XMLConverter`, and add to the command, with full paths: `--buildNum 3000 --devKitPath <...>\Build\DevKit\APIDevKit-30 --lpXMLConverterPath <...>\Build\DevKit\APIDevKit-30\Support\LP_XMLConverter\LP_XMLConverter.WIN.30.3000`.
 5. In Archicad: *Options › Add-On Manager*, *Add…* (under *Edit list of available Add-Ons*), choose `SendToBlender.apx`. Or copy it into Archicad's `Add-Ons` folder and restart Archicad.
 
-To rebuild after a change, run step 4 again and restart Archicad.
+To rebuild after a change, quit Archicad first (Windows keeps a loaded add-on's file locked), run step 4 again and start Archicad.
+
+### macOS
+
+1. Install **Xcode** from the App Store (the full Xcode, not only the Command Line Tools), open it once to accept its licence, and make it the active one: `sudo xcode-select -s /Applications/Xcode.app`. Install **CMake** (`brew install cmake`, or CMake.app with its command-line tools) and **Python** 3.10 or newer.
+2. In Terminal, in this folder, get the build tools as on Windows (step 2 above, with `/` in the paths).
+3. Create `Src/MDIDLocal.hpp` with your two IDs, as on Windows (step 3); it is git-ignored, so it has to be made on the Mac too.
+4. Build:
+
+   ```
+   python3 Tools/BuildAddOn.py --configFile config.json --acVersion 30
+   ```
+   This downloads the macOS API Development Kit and builds `Build/SendToBlender/30/INT/RelWithDebInfo/SendToBlender.bundle`, for both Apple silicon and Intel.
+5. In Archicad: *Options › Add-On Manager*, *Add…*, choose `SendToBlender.bundle`.
+
+The bundle is signed only for this Mac (ad hoc), which is how Xcode builds by default. If Archicad refuses to load it, it wants a signature with an Apple Developer ID (a paid Apple Developer account): pass yours to the build with `--additionalCMakeParams codesignIdentity="Developer ID Application: …" developmentTeamId=<team ID>`.
 
 ## Limitations
 
-- Windows only. The code is not specific to Windows apart from finding the temp folder, but a macOS build needs signing with an Apple Developer ID for a licensed Archicad, and Blender on another machine would not find the temp folder.
+- Built and used on Windows. The macOS build has not been tried yet (see [macOS](#macos)).
+- Archicad and Blender on the same computer: Blender looks for the model in that computer's temp folder.
 - Archicad 30 only, as built. Another version needs `--acVersion` and possibly changes to the code.
 - Sun, cameras and lights are not sent (#14).
 - Element GUIDs are written as object names, but the updater does not use them yet: it matches by surface, as with an FBX (#13).

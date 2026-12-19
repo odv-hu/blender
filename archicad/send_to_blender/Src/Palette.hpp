@@ -1,5 +1,5 @@
-// The Send to Blender palette: one button, the Keep option and the result of
-// the last send.
+// The Send to Blender palette: three icon buttons, Send, Settings and Clear
+// temp folder. Dockable like Archicad's own palettes.
 
 #ifndef ODV_PALETTE_HPP
 #define ODV_PALETTE_HPP
@@ -14,8 +14,7 @@ namespace odv {
 
 class SendPalette final :	public DG::Palette,
 							public DG::PanelObserver,
-							public DG::ButtonItemObserver,
-							public DG::CheckItemObserver
+							public DG::ButtonItemObserver
 {
 public:
 	~SendPalette ();
@@ -33,28 +32,23 @@ public:
 
 private:
 	enum ItemIds {
-		SendButtonId	= 1,
-		KeepCheckId		= 2,
-		StatusTextId	= 3,
-		PathTextId		= 4
+		SendButtonId		= 1,
+		SettingsButtonId	= 2,
+		ClearButtonId		= 3
 	};
 
 	SendPalette ();
 
 	virtual void	ButtonClicked (const DG::ButtonClickEvent& ev) override;
-	virtual void	CheckItemChanged (const DG::CheckItemChangeEvent& ev) override;
 	virtual void	PanelCloseRequested (const DG::PanelCloseRequestEvent& ev, bool* accepted) override;
 
-	void			ShowResult (const SendResult& result);
 	void			SetMenuItemCheckedState (bool checked);
 
-	static void		Send ();
 	static GSErrCode	PaletteControlCallBack (Int32 paletteId, API_PaletteMessageID messageID, GS::IntPtr param);
 
-	DG::Button		sendButton;
-	DG::CheckBox	keepCheck;
-	DG::LeftText	statusText;
-	DG::LeftText	pathText;
+	DG::IconButton	sendButton;
+	DG::IconButton	settingsButton;
+	DG::IconButton	clearButton;
 
 	static GS::Ref<SendPalette>	instance;
 };
@@ -62,6 +56,11 @@ private:
 // The Keep option, stored in Archicad's preferences.
 bool	LoadKeepOption ();
 void	SaveKeepOption (bool keep);
+
+// The actions behind the buttons, also used by the menu command.
+void	SendNow ();
+void	ShowSettings ();
+void	ClearTempFolderAsk ();
 
 }	// namespace odv
 

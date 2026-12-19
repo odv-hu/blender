@@ -24,6 +24,18 @@ struct SendResult {
 // without a file of its own (untitled, Teamwork), and says so.
 SendResult	SendToBlender (bool keepNextToProject);
 
+// Where the next send of the open project would write its model; sets
+// *fallsBackToTemp when Keep is asked for but the project has no file.
+GS::UniString	NextModelPath (bool keepNextToProject, bool* fallsBackToTemp);
+GS::UniString	TempFolderPath ();
+
+// The add-on's files (.obj, .mtl, .json) in the temp folder, of every
+// project: how many there are, and deleting them (returns how many were
+// deleted, -1 if the folder is not there). Models kept next to a project
+// file are not touched.
+Int32			CountTempFiles ();
+Int32			ClearTempFolder ();
+
 }	// namespace odv
 
 #endif

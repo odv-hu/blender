@@ -1,8 +1,22 @@
 /* Non-localizable resources of odv Send to Blender. */
 
 #include "MDID.hpp"
+#include "ResourceIds.hpp"
 
 'MDID' 32500 "Add-On Identifier" {
 	ODV_MDID_DEVELOPER
 	ODV_MDID_LOCAL
+}
+
+/* Icons of the palette's buttons: RFIX/Images/<name>_18x18.svg */
+'GICN' ID_ICON_SEND "Send to Blender" {
+	"SendToBlender"
+}
+
+'GICN' ID_ICON_SETTINGS "Settings" {
+	"SendSettings"
+}
+
+'GICN' ID_ICON_CLEAR "Clear temp folder" {
+	"ClearTemp"
 }

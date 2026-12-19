@@ -9,6 +9,7 @@
 #include "FileSystem.hpp"
 #include "Location.hpp"
 #include "Name.hpp"
+#include "Folder.hpp"
 
 #include "Model.hpp"
 #include "ModelElement.hpp"
@@ -22,6 +23,9 @@
 #include "AttributeIndex.hpp"
 
 #include <chrono>
+#if defined (macintosh)
+	#include <unistd.h>			// confstr
+#endif
 #include <cmath>
 #include <ctime>
 #include <map>
@@ -64,9 +68,10 @@ GSErrCode WriteWholeFile (const IO::Location& loc, const std::string& text)
 }
 
 
-// The folder in the temp folder where models and handoff files go. On
-// Windows the user's temp folder as Windows names it (%TEMP%), which is where
-// Blender looks, rather than a temp folder of Archicad's own.
+// The folder in the temp folder where models and handoff files go: the
+// user's temp folder as the system names it, which is where Blender looks,
+// rather than a temp folder of Archicad's own. Windows: %TEMP%. macOS: the
+// per-user temp folder that $TMPDIR names (/var/folders/.../T/).
 GSErrCode TempFolder (IO::Location* folder)
 {
 	GSErrCode err = Error;
@@ -75,6 +80,13 @@ GSErrCode TempFolder (IO::Location* folder)
 	DWORD length = GetTempPathW (MAX_PATH + 1, buffer);
 	if (length > 0 && length <= MAX_PATH + 1) {
 		*folder = IO::Location (GS::UniString (reinterpret_cast<const GS::UniChar::Layout*> (buffer)));
+		err = NoError;
+	}
+#elif defined (macintosh)
+	char buffer[1024] = {};
+	std::size_t length = confstr (_CS_DARWIN_USER_TEMP_DIR, buffer, sizeof (buffer));
+	if (length > 0 && length <= sizeof (buffer)) {
+		*folder = IO::Location (GS::UniString (buffer, CC_UTF8));
 		err = NoError;
 	}
 #endif
@@ -378,6 +390,56 @@ private:
 };
 
 
+// Where a send writes its files.
+struct Targets {
+	ProjectNames	project;
+	IO::Location	tempFolder;
+	IO::Location	objLoc;
+	IO::Location	mtlLoc;
+	GS::UniString	baseName;
+	bool			keep = false;		// next to the project file
+};
+
+
+bool ComputeTargets (bool keepNextToProject, Targets* t)
+{
+	t->project = GetProjectNames ();
+	if (TempFolder (&t->tempFolder) != NoError)
+		return false;
+	t->keep = keepNextToProject && t->project.hasFolder;
+	t->objLoc = t->keep ? t->project.folder : t->tempFolder;
+	t->baseName = t->project.fileName;
+	if (t->keep)
+		t->baseName += KeptSuffix;
+	t->mtlLoc = t->objLoc;
+	t->objLoc.AppendToLocal (IO::Name (t->baseName + ".obj"));
+	t->mtlLoc.AppendToLocal (IO::Name (t->baseName + ".mtl"));
+	return true;
+}
+
+
+// The add-on's own files in the temp folder: models, materials and notes.
+GS::Array<IO::Location> TempFiles (const IO::Location& folderLoc)
+{
+	GS::Array<IO::Location> files;
+	IO::Folder folder (folderLoc);
+	if (folder.GetStatus () != NoError)
+		return files;
+	folder.Enumerate ([&] (const IO::Name& name, bool isFolder) {
+		if (isFolder)
+			return;
+		GS::UniString ext = name.GetExtension ();
+		ext.SetToLowerCase ();
+		if (ext == "obj" || ext == "mtl" || ext == "json") {
+			IO::Location loc = folderLoc;
+			loc.AppendToLocal (name);
+			files.Push (loc);
+		}
+	});
+	return files;
+}
+
+
 SendResult Fail (const GS::UniString& message)
 {
 	SendResult r;
@@ -392,20 +454,15 @@ SendResult Fail (const GS::UniString& message)
 SendResult SendToBlender (bool keepNextToProject)
 {
 	auto start = std::chrono::steady_clock::now ();
-	ProjectNames project = GetProjectNames ();
-
-	IO::Location tempFolder;
-	if (TempFolder (&tempFolder) != NoError)
+	Targets targets;
+	if (!ComputeTargets (keepNextToProject, &targets))
 		return Fail ("Could not create the folder odv\\archicad in the temp folder.");
-
-	bool keep = keepNextToProject && project.hasFolder;
-	IO::Location objLoc = keep ? project.folder : tempFolder;
-	GS::UniString baseName = project.fileName;
-	if (keep)
-		baseName += KeptSuffix;
-	IO::Location mtlLoc = objLoc;
-	objLoc.AppendToLocal (IO::Name (baseName + ".obj"));
-	mtlLoc.AppendToLocal (IO::Name (baseName + ".mtl"));
+	const ProjectNames&		project = targets.project;
+	const IO::Location&		tempFolder = targets.tempFolder;
+	const IO::Location&		objLoc = targets.objLoc;
+	const IO::Location&		mtlLoc = targets.mtlLoc;
+	const GS::UniString&	baseName = targets.baseName;
+	const bool				keep = targets.keep;
 
 	ThreeDWindow threeD;
 
@@ -488,6 +545,54 @@ SendResult SendToBlender (bool keepNextToProject)
 	if (keepNextToProject && !keep)
 		result.message += " (to the temp folder: the project has no file of its own)";
 	return result;
+}
+
+GS::UniString NextModelPath (bool keepNextToProject, bool* fallsBackToTemp)
+{
+	Targets targets;
+	if (fallsBackToTemp != nullptr)
+		*fallsBackToTemp = false;
+	if (!ComputeTargets (keepNextToProject, &targets))
+		return GS::UniString ();
+	if (fallsBackToTemp != nullptr)
+		*fallsBackToTemp = keepNextToProject && !targets.keep;
+	GS::UniString path;
+	targets.objLoc.ToPath (&path);
+	return path;
+}
+
+
+GS::UniString TempFolderPath ()
+{
+	IO::Location folder;
+	if (TempFolder (&folder) != NoError)
+		return GS::UniString ();
+	GS::UniString path;
+	folder.ToPath (&path);
+	return path;
+}
+
+
+Int32 CountTempFiles ()
+{
+	IO::Location folder;
+	if (TempFolder (&folder) != NoError)
+		return 0;
+	return static_cast<Int32> (TempFiles (folder).GetSize ());
+}
+
+
+Int32 ClearTempFolder ()
+{
+	IO::Location folder;
+	if (TempFolder (&folder) != NoError)
+		return -1;
+	Int32 deleted = 0;
+	for (const IO::Location& loc : TempFiles (folder)) {
+		if (IO::fileSystem.Delete (loc) == NoError)
+			++deleted;
+	}
+	return deleted;
 }
 
 }	// namespace odv
