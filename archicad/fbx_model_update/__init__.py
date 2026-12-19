@@ -15,6 +15,9 @@ kept in a hidden collection inside the target, and come back when it returns (#8
 A material mapping table in the scene gives surfaces a Blender material of
 another name on every update (#6). A Geometry Nodes modifier can give the
 objects world box-projected UVs that survive updates (#1, `box_uv.py`).
+The model can also come from the Archicad add-on *Send to Blender* instead of
+a file picked by hand (#15, `archicad_link.py`): an OBJ the updater finds by
+the project's name.
 """
 
 import os
@@ -27,7 +30,7 @@ import numpy as np
 from mathutils import Matrix, Vector
 from mathutils.bvhtree import BVHTree
 
-from . import box_uv
+from . import archicad_link, box_uv
 
 
 DUP_SUFFIX = re.compile(r"^(.*)\.(\d{3})$")
@@ -133,9 +136,14 @@ def move_exclusively(obj, target):
 
 
 def import_fbx(filepath):
-    """Returns the objects the import created. Handles both importers."""
+    """Returns the objects the import created. Handles both FBX importers, and
+    the OBJ that the Archicad add-on Send to Blender writes (#15): Archicad's
+    coordinates as they are, Z up, one object per element."""
     before = set(bpy.data.objects)
-    if hasattr(bpy.ops.wm, "fbx_import"):
+    if filepath.lower().endswith(".obj"):
+        bpy.ops.wm.obj_import(filepath=filepath, forward_axis='Y', up_axis='Z',
+                              use_split_objects=True, use_split_groups=False)
+    elif hasattr(bpy.ops.wm, "fbx_import"):
         try:
             bpy.ops.wm.fbx_import(filepath=filepath)
         except (RuntimeError, TypeError):
@@ -697,7 +705,7 @@ def settings_key(scene):
     """The settings that shape the import; a prepared plan is only applied with these unchanged."""
     target = bpy.data.collections.get(scene.ac_target_collection)
     return (
-        bpy.path.abspath(scene.ac_fbx_path),
+        archicad_link.model_path(scene)[0],
         scene.ac_target_collection,
         scene.ac_temp_collection,
         scene.ac_merge_by_distance, round(scene.ac_merge_distance, 9),
@@ -713,12 +721,12 @@ def prepare(scene, report=None):
     (with an error reported) when there is nothing to import.
     """
     report = report or (lambda level, text: print(f"[AC Updater] {text}"))
-    path = bpy.path.abspath(scene.ac_fbx_path)
-    if not path:
-        report({'ERROR'}, "No FBX file selected")
+    path, problem = archicad_link.model_path(scene, refresh=True)
+    if problem:
+        report({'ERROR'}, problem)
         return None
     if not os.path.isfile(path):
-        report({'ERROR'}, f"FBX not found: {os.path.basename(path) or path}")
+        report({'ERROR'}, f"Model file not found: {os.path.basename(path) or path}")
         return None
 
     plan = UpdatePlan()
@@ -1149,8 +1157,9 @@ class ODV_OT_ac_update_from_fbx(bpy.types.Operator):
 
     @classmethod
     def poll(cls, context):
-        if not context.scene.ac_fbx_path:
-            cls.poll_message_set("Select an FBX file first")
+        problem = archicad_link.model_path(context.scene)[1]
+        if problem:
+            cls.poll_message_set(problem)
             return False
         return True
 
@@ -1284,7 +1293,7 @@ class ODV_PT_ac_fbx_updater(bpy.types.Panel):
     def draw(self, context):
         s = context.scene
         layout = self.layout
-        layout.prop(s, "ac_fbx_path")
+        archicad_link.draw_source(layout, s)
         if s.ac_target_collection and bpy.data.collections.get(s.ac_target_collection) is None:
             col = layout.column(align=True)
             col.label(text=f"Target '{s.ac_target_collection}' not in this file:", icon='ERROR')
@@ -1315,7 +1324,10 @@ class ODV_PT_ac_fbx_updater(bpy.types.Panel):
             layout.label(text="Offset changed: the model moves at the next update", icon='INFO')
 
         col = layout.column()
-        col.operator("odv.ac_update_from_fbx", icon='FILE_REFRESH')
+        if s.ac_source == 'ARCHICAD':
+            col.operator("odv.ac_update_from_fbx", icon='FILE_REFRESH', text="Update model from Archicad")
+        else:
+            col.operator("odv.ac_update_from_fbx", icon='FILE_REFRESH')
         col.operator("odv.ac_reindex", icon='MATERIAL')
 
 
@@ -1416,7 +1428,7 @@ classes = (
 def register():
     bpy.types.Scene.ac_fbx_path = bpy.props.StringProperty(
         name="FBX", subtype='FILE_PATH',
-        description="FBX file exported from Archicad")
+        description="FBX file saved from Archicad (an OBJ from Send to Blender works too)")
     bpy.types.Scene.ac_target_collection = bpy.props.StringProperty(
         name="Target", default="ARCHICAD MODEL",
         description="Collection that holds the Archicad model in the scene; created on the first update if missing")
@@ -1474,10 +1486,12 @@ def register():
         type=ODV_PG_ac_name, options={'HIDDEN'}, description="The surfaces of the last update")
     bpy.types.WindowManager.odv_ac_check = bpy.props.CollectionProperty(type=ODV_PG_ac_check_item)
     bpy.types.WindowManager.odv_ac_check_index = bpy.props.IntProperty()
+    archicad_link.register()
 
 
 def unregister():
     global _pending
+    archicad_link.unregister()
     discard(_pending)
     _pending = None
     del bpy.types.WindowManager.odv_ac_check

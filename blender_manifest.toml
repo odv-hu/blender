@@ -29,4 +29,5 @@ paths_exclude_pattern = [
   "/CLAUDE.md",
   "/STATUS.md",
   "/CHANGELOG.md",
+  "/archicad/send_to_blender/",
 ]

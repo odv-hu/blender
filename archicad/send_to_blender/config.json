@@ -1,0 +1,13 @@
+{
+    "addOnName": "SendToBlender",
+    "defaultLanguage": "INT",
+    "languages": [
+        "INT"
+    ],
+    "version": "0.1.0",
+    "copyright": {
+        "name": "o d v",
+        "year": "2026"
+    },
+    "description": "Sends the model of the 3D window to Blender, for the odv tools"
+}

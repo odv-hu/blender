@@ -10,6 +10,12 @@ The panel is in the 3D Viewport sidebar (N), on the *odv* tab.
 **Coming from the stand-alone add-on** (`ac_fbx_updater.py`, *AC* tab): uninstall it before installing odv tools, because both define the same scene settings.
 The settings saved in `.blend` files (FBX path, collections, options) keep working.
 
+## From Archicad without a file
+
+With the Archicad add-on [Send to Blender](../send_to_blender/) (Archicad 30, Windows), the model does not need to be saved as an FBX and picked here: set **Source** to **Archicad**, choose the project from the list of projects sent so far, and press **Update model from Archicad** whenever you want the change.
+Each update reads the project's last model; the add-on says where it is in a note in the temp folder, so the scene keeps working wherever the add-on wrote the model.
+Everything below works the same with either source. The add-on writes an OBJ, which the updater imports with Archicad's coordinates unchanged, one object per element, regrouped by surface as with an FBX.
+
 ## Export from Archicad
 
 1. File / Save As / FBX File (*.fbx)
@@ -24,7 +30,8 @@ Their settings are not needed: materials are set up in Blender.
 
 | Field | |
 | --- | --- |
-| **FBX** | The exported file. |
+| **Source** | **File**: the FBX picked below. **Archicad**: the model an Archicad project sent with [Send to Blender](../send_to_blender/); choose the project once, the line below it says when it was last sent. |
+| **FBX** | The exported file (with the source *File*). An OBJ from Send to Blender works too. |
 | **Target** | The collection that holds the model in the scene, `ARCHICAD MODEL` by default. Created on the first update if it is missing; the panel warns while it is missing, because an update then adds every surface as new. |
 | **Temp** | A working collection for the import, `__TEMP_FBX__` by default. It is emptied after each update; don't render it. |
 | **Check before update** | Import first and show what the update will change in a dialog; the scene changes only on *Update*. On by default. |

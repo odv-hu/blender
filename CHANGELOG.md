@@ -5,6 +5,11 @@ Versions follow semantic versioning; tags are `vX.Y.Z` on `main` (see `docs/RELE
 
 ## Unreleased
 
+### Added
+
+- Archicad FBX Updater: *Source* **Archicad**. The model comes from the new Archicad add-on *Send to Blender* instead of a file picked by hand: choose the project once, then *Update model from Archicad* reads the model the project last sent. The update stays manual. The updater also imports the add-on's OBJ (Archicad coordinates, Z up) when picked as a file (#15).
+- Send to Blender (`archicad/send_to_blender/`, not part of the extension): an Archicad 30 add-on for Windows, built from source. A palette and a menu command send the model of the 3D window to Blender in one click, to the temp folder or, with *Keep next to the project file*, next to the `.pln` (#15).
+
 ## 0.0.8 (2026-12-08)
 
 ### Added

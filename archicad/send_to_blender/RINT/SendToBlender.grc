@@ -1,0 +1,38 @@
+/* Localizable resources of odv Send to Blender (English). */
+
+#include "ResourceIds.hpp"
+
+'STR#' ID_ADDON_INFO "Add-on Name and Description" {
+/* [  1] */		"odv Send to Blender"
+/* [  2] */		"Sends the model of the 3D window to Blender in one click, for the Archicad updater of the odv tools."
+}
+
+'STR#' ID_MENU_PALETTE "Palette menu item" {
+/* [  1] */		"Send to Blender^E3^ES^EE^EI^ED^EW^EL"
+}
+
+'STR#' ID_PROMPT_PALETTE "Palette menu prompt" {
+/* [  1] */		"Shows or hides the Send to Blender palette"
+}
+
+'STR#' ID_MENU_SEND "Send menu item" {
+/* [  1] */		"Send to Blender^E3^ES^EE^EI^ED^EW^EL"
+}
+
+'STR#' ID_PROMPT_SEND "Send menu prompt" {
+/* [  1] */		"Sends the model of the 3D window to Blender"
+}
+
+'GDLG' ID_PALETTE Palette | topCaption | close   0   0  280  116  "Send to Blender" {
+/* [  1] */ Button		 10   10  260   30	LargePlain  "Send to Blender"
+/* [  2] */ CheckBox	 10   48  260   18	LargePlain  "Keep next to the project file"
+/* [  3] */ LeftText	 10   72  260   18	SmallPlain  vCenter  ""
+/* [  4] */ LeftText	 10   92  260   18	SmallPlain  vCenter  ""
+}
+
+'DLGH' ID_PALETTE DLG_SendToBlender_Palette {
+1	"Send to Blender"							Button_0
+2	"Write the model next to the .pln instead of the temp folder"	CheckBox_0
+3	"Result of the last send"					LeftText_0
+4	"The file written"							LeftText_1
+}

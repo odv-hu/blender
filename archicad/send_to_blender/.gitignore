@@ -1,0 +1,9 @@
+# Graphisoft's add-on CMake tools, cloned by hand (see README.md)
+/Tools/
+# build output and the API Development Kit BuildAddOn.py downloads
+/Build/
+/out/
+APIDevKit-*/
+CMakeUserPresets.json
+# your registered add-on ID
+/Src/MDIDLocal.hpp
