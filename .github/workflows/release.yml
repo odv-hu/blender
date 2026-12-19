@@ -90,10 +90,20 @@ jobs:
           MDID_DEVELOPER: ${{ secrets.ARCHICAD_MDID_DEVELOPER }}
           MDID_LOCAL: ${{ secrets.ARCHICAD_MDID_LOCAL }}
         run: |
-          if ! [[ "$MDID_DEVELOPER" =~ ^[0-9]+$ && "$MDID_LOCAL" =~ ^[0-9]+$ ]]; then
-            echo "::error::Set the repository secrets ARCHICAD_MDID_DEVELOPER and ARCHICAD_MDID_LOCAL to the add-on's registered IDs: without them a licensed Archicad does not load the add-on."
-            exit 1
-          fi
+          fail=0
+          for name in DEVELOPER LOCAL; do
+            var="MDID_$name"
+            value=$(printf '%s' "${!var}" | tr -d '[:space:]')    # pasted spaces and line breaks
+            if [ -z "$value" ]; then
+              echo "::error::The repository secret ARCHICAD_MDID_$name is empty or not visible to this job. It must be a repository secret (Settings > Secrets and variables > Actions > Secrets > Repository secrets), not a variable or an environment secret."
+              fail=1
+            elif ! [[ "$value" =~ ^[0-9]+$ ]]; then
+              echo "::error::The repository secret ARCHICAD_MDID_$name is set but is not a number (${#value} characters): it must hold only the digits of the ID."
+              fail=1
+            fi
+            printf -v "$var" '%s' "$value"
+          done
+          [ $fail = 0 ] || exit 1
           printf '#define ODV_MDID_DEVELOPER %s\n#define ODV_MDID_LOCAL %s\n' "$MDID_DEVELOPER" "$MDID_LOCAL" > archicad/send_to_blender/Src/MDIDLocal.hpp
 
       - name: Build tools
