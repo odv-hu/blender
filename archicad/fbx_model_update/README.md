@@ -14,6 +14,10 @@ The settings saved in `.blend` files (FBX path, collections, options) keep worki
 
 With the Archicad add-on [Send to Blender](../send_to_blender/) (Archicad 30, Windows), the model does not need to be saved as an FBX and picked here: set **Source** to **Archicad**, choose the project from the list of projects sent so far, and press **Update model from Archicad** whenever you want the change.
 Each update reads the project's last model; the add-on says where it is in a note in the temp folder, so the scene keeps working wherever the add-on wrote the model.
+
+**Open the update when sent** (under the project, on by default): once the scene is set up, *Send* in Archicad is all it takes. Send to Blender brings this Blender's window to the front, and the update dialog opens over the 3D view, listing what will change; **Update** applies it, **Cancel** leaves the scene as it was. Nothing changes without the click, and the dialog opens even with *Check before update* off.
+It works for the scene shown in a Blender window that follows the project; with two Blenders following the same project, both open the dialog and one of them comes forward. While Blender renders or bakes, a send opens nothing: start the update by hand afterwards. A send from before Blender was started, or before the scene followed the project, opens nothing either.
+For this, Blender keeps a small note in the temp folder, `odv/archicad/blender/<process id>.json`, naming the projects it waits for, while any scene waits; Send to Blender reads it after a send.
 Everything below works the same with either source. The add-on writes an OBJ with one object per surface, which the updater imports with Archicad's coordinates unchanged.
 
 ## Export from Archicad

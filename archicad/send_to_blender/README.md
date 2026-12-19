@@ -26,6 +26,8 @@ What is sent is what the 3D window shows (its filter, the layers shown, a marque
 
 The line under the project says when it was last sent and what it holds. The scene follows the project by name, so switching *Keep next to the project file* on or off needs nothing in Blender.
 
+Once that is set up, *Send* is all it takes: with *Open the update when sent* on in Blender (the default), Send to Blender brings the window of the Blender that follows the project to the front after writing the model, and Blender opens its update dialog; click **Update**. Blender says which projects it follows in a note in the temp folder (`odv\archicad\blender\<process id>.json`, see the [updater](../fbx_model_update/#from-archicad-without-a-file)). If no Blender follows the project, the send only writes the model, as before. The settings dialog's last result ends with *switched to Blender* when it did.
+
 ## Files
 
 | | |

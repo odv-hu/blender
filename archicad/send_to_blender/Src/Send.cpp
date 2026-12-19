@@ -25,6 +25,8 @@
 #include <chrono>
 #if defined (macintosh)
 	#include <unistd.h>			// confstr
+	#include <objc/message.h>	// bringing Blender to the front: NSRunningApplication without Objective-C
+	#include <objc/runtime.h>
 #endif
 #include <cmath>
 #include <ctime>
@@ -418,6 +420,123 @@ bool ComputeTargets (bool keepNextToProject, Targets* t)
 }
 
 
+GSErrCode ReadWholeFile (const IO::Location& loc, std::string* text)
+{
+	IO::File file (loc, IO::File::Fail);
+	GSErrCode err = file.GetStatus ();
+	if (err == NoError)
+		err = file.Open (IO::File::ReadMode);
+	if (err != NoError)
+		return err;
+	UInt64 length = 0;
+	err = file.GetDataLength (&length);
+	if (err == NoError && length > 0 && length < 1024 * 1024) {
+		text->resize (static_cast<std::size_t> (length));
+		err = file.ReadBin (text->data (), static_cast<USize> (length));
+	}
+	file.Close ();
+	return err;
+}
+
+
+// --- bringing Blender to the front -------------------------------------------------
+//
+// The updater in a Blender that follows the project keeps a note in
+// <temp>/odv/archicad/blender/ (Handoff.hpp). After a send, the window of that
+// Blender comes to the front, and Blender opens its update dialog by itself.
+// Archicad is the active application when its button is clicked, which is what
+// lets it hand the front over to another one.
+
+#if defined (WINDOWS)
+
+struct WindowSearch {
+	DWORD	pid = 0;
+	HWND	found = nullptr;
+};
+
+
+BOOL CALLBACK FindBlenderWindow (HWND hwnd, LPARAM lParam)
+{
+	WindowSearch* search = reinterpret_cast<WindowSearch*> (lParam);
+	DWORD pid = 0;
+	GetWindowThreadProcessId (hwnd, &pid);
+	if (pid != search->pid || !IsWindowVisible (hwnd) || GetWindow (hwnd, GW_OWNER) != nullptr || GetWindowTextLengthW (hwnd) == 0)
+		return TRUE;
+	WCHAR className[64] = {};
+	GetClassNameW (hwnd, className, 64);
+	if (lstrcmpW (className, L"ConsoleWindowClass") == 0)		// Blender's system console
+		return TRUE;
+	search->found = hwnd;		// windows come front to back: the first is the one last used
+	return FALSE;
+}
+
+
+bool BringToFront (long long pid)
+{
+	WindowSearch search;
+	search.pid = static_cast<DWORD> (pid);
+	EnumWindows (FindBlenderWindow, reinterpret_cast<LPARAM> (&search));
+	if (search.found == nullptr)
+		return false;
+	AllowSetForegroundWindow (search.pid);		// so that Blender may raise its own dialog too
+	if (IsIconic (search.found))
+		ShowWindow (search.found, SW_RESTORE);
+	return SetForegroundWindow (search.found) != FALSE;
+}
+
+#elif defined (macintosh)
+
+bool BringToFront (long long pid)
+{
+	Class appClass = objc_getClass ("NSRunningApplication");
+	if (appClass == nullptr)
+		return false;
+	using ForPid = id (*) (Class, SEL, pid_t);
+	id app = reinterpret_cast<ForPid> (objc_msgSend) (appClass, sel_registerName ("runningApplicationWithProcessIdentifier:"), static_cast<pid_t> (pid));
+	if (app == nullptr)
+		return false;
+	using Activate = BOOL (*) (id, SEL, unsigned long);
+	const unsigned long allWindows = 1UL << 0, ignoringOtherApps = 1UL << 1;	// NSApplicationActivationOptions
+	return reinterpret_cast<Activate> (objc_msgSend) (app, sel_registerName ("activateWithOptions:"), allWindows | ignoringOtherApps);
+}
+
+#else
+
+bool BringToFront (long long)
+{
+	return false;
+}
+
+#endif
+
+
+// Brings the Blender that follows the project to the front; false if none does.
+bool SwitchToBlender (const IO::Location& tempFolder, const std::string& project)
+{
+	IO::Location folderLoc = tempFolder;
+	folderLoc.AppendToLocal (IO::Name (ListenerSubfolder));
+	IO::Folder folder (folderLoc);
+	if (folder.GetStatus () != NoError)
+		return false;
+	std::vector<std::string> notes;
+	folder.Enumerate ([&] (const IO::Name& name, bool isFolder) {
+		if (isFolder)
+			return;
+		GS::UniString ext = name.GetExtension ();
+		ext.SetToLowerCase ();
+		if (ext != "json")
+			return;
+		IO::Location loc = folderLoc;
+		loc.AppendToLocal (name);
+		std::string text;
+		if (ReadWholeFile (loc, &text) == NoError)
+			notes.push_back (text);
+	});
+	long long pid = PickBlender (notes, project, std::time (nullptr));
+	return pid > 0 && BringToFront (pid);
+}
+
+
 // The add-on's own files in the temp folder: models, materials and notes.
 GS::Array<IO::Location> TempFiles (const IO::Location& folderLoc)
 {
@@ -535,6 +654,7 @@ SendResult SendToBlender (bool keepNextToProject)
 		return Fail ("The model was written, but not the note for Blender in the temp folder.");
 
 	result.ok = true;
+	result.switchedToBlender = SwitchToBlender (tempFolder, handoff.project);
 	result.elements = exporter.ElementsWritten ();
 	result.surfaces = exporter.SurfaceCount ();
 	result.skippedPolygons = exporter.SkippedPolygons ();
@@ -544,6 +664,8 @@ SendResult SendToBlender (bool keepNextToProject)
 		result.message += GS::UniString::Printf (", %d elements left out (errors)", exporter.SkippedElements ());
 	if (keepNextToProject && !keep)
 		result.message += " (to the temp folder: the project has no file of its own)";
+	if (result.switchedToBlender)
+		result.message += "; switched to Blender";
 	return result;
 }
 

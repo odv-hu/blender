@@ -8,6 +8,7 @@
 #include <cstdint>
 #include <ctime>
 #include <string>
+#include <vector>
 
 namespace odv {
 
@@ -33,6 +34,32 @@ std::string	HandoffJson (const Handoff& h);
 // A file name made from a project name: characters Windows does not allow
 // in file names become '_'; never empty.
 std::string	SafeFileName (const std::string& utf8);
+
+// --- Blenders waiting for a send ---------------------------------------------------
+//
+// While a Blender scene follows a project with *Open the update when sent* on,
+// the updater keeps a note <temp>/odv/archicad/blender/<pid>.json:
+//     {"format": 1, "pid": 4321, "updated_unix": 1797704229, "projects": ["Családi ház"]}
+// After a send, the add-on brings the window of the Blender that follows the
+// project to the front; that Blender opens its update dialog by itself.
+
+constexpr const char*	ListenerSubfolder = "blender";
+constexpr int			ListenerMaxAgeSeconds = 120;	// Blender refreshes its note every few seconds
+
+struct BlenderListener {
+	long long		pid = 0;
+	std::time_t		updated = 0;
+	std::vector<std::string>	projects;
+};
+
+// Reads one note; false if it is not a note of this format.
+bool		ParseListener (const std::string& json, BlenderListener* out);
+
+// Of the notes' texts, the process id of the Blender to switch to: one that
+// follows the project and refreshed its note at most maxAgeSeconds before now,
+// the most recently refreshed. 0 if there is none.
+long long	PickBlender (const std::vector<std::string>& jsons, const std::string& project,
+						 std::time_t now, int maxAgeSeconds = ListenerMaxAgeSeconds);
 
 }	// namespace odv
 

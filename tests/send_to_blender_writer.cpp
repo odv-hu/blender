@@ -11,11 +11,15 @@
 // v1 and v2 write <output folder>/<project>.obj and .mtl, two states of one
 // model, and the note <output folder>/handoff/<project>.json naming the OBJ.
 // check runs the unit checks only. Exit code 1 if a check fails.
+// pick <project> <note>... prints the process id the add-on would bring to the
+// front for the project, from the given Blender notes (0 if none).
 
 #include "ObjWriter.hpp"
 #include "Handoff.hpp"
 
 #include <cstdio>
+#include <ctime>
+#include <iterator>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -48,6 +52,28 @@ static void UnitChecks ()
 	Check ("time: ISO UTC", IsoTimeUTC (0) == "1970-01-01T00:00:00Z", IsoTimeUTC (0));
 	Check ("file name: bad characters", SafeFileName ("a/b:c*?\"<>|. ") == "a_b_c______", SafeFileName ("a/b:c*?\"<>|. "));
 	Check ("file name: never empty", SafeFileName ("") == "Untitled");
+
+	{	// Blenders waiting for a send: notes as the updater writes them (json.dumps, ensure_ascii=False)
+	const std::time_t now = 1797704229;
+	const std::string a = "{\"format\": 1, \"pid\": 4321, \"updated_unix\": 1797704227, \"projects\": [\"Családi ház\", \"Other\"]}";
+	const std::string b = "{\"format\": 1, \"pid\": 999, \"updated_unix\": 1797704228, \"projects\": [\"Családi ház\"]}";
+	const std::string old = "{\"format\": 1, \"pid\": 777, \"updated_unix\": 1797700000, \"projects\": [\"Családi ház\"]}";
+	const std::string escaped = "{\"format\": 1, \"pid\": 55, \"updated_unix\": 1797704229, \"projects\": [\"Csal\\u00e1di \\\"h\\u00e1z\\\" \\ud83c\\udfe0\"]}";
+	BlenderListener l;
+	Check ("listener: parsed", ParseListener (a, &l) && l.pid == 4321 && l.updated == 1797704227 && l.projects.size () == 2
+		   && l.projects[0] == "Családi ház");
+	Check ("listener: escapes and surrogate pairs decoded", ParseListener (escaped, &l) && l.projects.size () == 1
+		   && l.projects[0] == "Családi \"ház\" \xF0\x9F\x8F\xA0", l.projects.empty () ? "" : l.projects[0]);
+	Check ("listener: empty list", ParseListener ("{\"format\":1,\"pid\":3,\"updated_unix\":5,\"projects\":[]}", &l) && l.projects.empty ());
+	Check ("listener: other format refused", !ParseListener ("{\"format\": 2, \"pid\": 1, \"updated_unix\": 1, \"projects\": []}", &l));
+	Check ("listener: broken refused", !ParseListener ("{\"format\": 1, \"pid\": 1, \"updated_unix\": 1, \"projects\": [\"x\"", &l)
+		   && !ParseListener ("not json", &l));
+	Check ("pick: the most recently refreshed that follows the project", PickBlender ({a, b, old}, "Családi ház", now) == 999);
+	Check ("pick: only those that follow it", PickBlender ({a, b}, "Other", now) == 4321);
+	Check ("pick: none follows", PickBlender ({a, b}, "Nobody", now) == 0);
+	Check ("pick: a stale note is ignored", PickBlender ({old}, "Családi ház", now) == 0);
+	Check ("pick: broken notes are skipped", PickBlender ({"", "{", b}, "Családi ház", now) == 999);
+	}
 
 	std::string out;
 	ObjWriter w ([&out] (const char* d, std::size_t n) { out.append (d, n); return true; }, "m.mtl", "test", false);
@@ -178,8 +204,19 @@ static int WriteModel (const std::filesystem::path& folder, const std::string& v
 
 int main (int argc, char** argv)
 {
+	if (argc >= 3 && std::string (argv[1]) == "pick") {
+		// pick <project> <note>...: the process id the add-on would bring to the front,
+		// from Blender's notes as the updater writes them (tests/test_send_to_blender_open.py)
+		std::vector<std::string> notes;
+		for (int i = 3; i < argc; ++i) {
+			std::ifstream f (std::filesystem::path (argv[i]), std::ios::binary);
+			notes.push_back (std::string (std::istreambuf_iterator<char> (f), std::istreambuf_iterator<char> ()));
+		}
+		std::cout << PickBlender (notes, argv[2], std::time (nullptr)) << "\n";
+		return 0;
+	}
 	if (argc < 3) {
-		std::cerr << "usage: writer <output folder> v1|v2|check\n";
+		std::cerr << "usage: writer <output folder> v1|v2|check\n       writer pick <project> <note>...\n";
 		return 2;
 	}
 	UnitChecks ();

@@ -746,8 +746,13 @@ DATA_KINDS = ("meshes", "materials", "images")
 def settings_key(scene):
     """The settings that shape the import; a prepared plan is only applied with these unchanged."""
     target = bpy.data.collections.get(scene.ac_target_collection)
+    path = archicad_link.model_path(scene)[0]
+    try:
+        stamp = os.path.getmtime(path)      # a model sent again while the dialog was open
+    except OSError:
+        stamp = None
     return (
-        archicad_link.model_path(scene)[0],
+        path, stamp,
         scene.ac_target_collection,
         scene.ac_temp_collection,
         scene.ac_merge_by_distance, round(scene.ac_merge_distance, 9),
@@ -1202,6 +1207,10 @@ class ODV_OT_ac_update_from_fbx(bpy.types.Operator):
                       "With Check before update on, shows what will change and asks first")
     bl_options = {'REGISTER', 'UNDO'}
 
+    check: bpy.props.BoolProperty(
+        name="Check", default=False, options={'HIDDEN', 'SKIP_SAVE'},
+        description="Show the dialog even with Check before update off (a send from Archicad)")
+
     @classmethod
     def poll(cls, context):
         problem = archicad_link.model_path(context.scene)[1]
@@ -1213,7 +1222,7 @@ class ODV_OT_ac_update_from_fbx(bpy.types.Operator):
     def invoke(self, context, event):
         global _pending
         scene = context.scene
-        if not scene.ac_confirm_update:
+        if not (scene.ac_confirm_update or self.check):
             return self.execute(context)
         discard(_pending)
         _pending = prepare(scene, self.report)

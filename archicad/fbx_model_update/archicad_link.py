@@ -10,12 +10,21 @@ With the source *Archicad*, the updater follows a project by its name: every
 update reads the project's note and imports the model it names, so nothing has
 to be picked in a file browser, whether the model went to the temp folder or
 next to the project file. The update itself stays manual.
+
+With *Open the update when sent* (on by default), a timer watches the notes:
+when the project that a scene in one of Blender's windows follows is sent
+again, the updater's dialog opens in that window, and *Update* applies it.
+While such a scene is shown, Blender keeps a note of its own,
+`<temp>/odv/archicad/blender/<pid>.json`, naming the projects it waits for;
+the Archicad add-on reads it after a send and brings this Blender's window to
+the front.
 """
 
 import json
 import os
 import tempfile
 import time
+import traceback
 
 import bpy
 
@@ -26,6 +35,13 @@ FOLDER_ENV = "ODV_ARCHICAD_HANDOFF"
 
 CACHE_SECONDS = 1.0
 _cache = {"time": -1e9, "exports": []}
+
+# Blender's own note for the Archicad add-on: the projects it waits for.
+LISTENER_SUBFOLDER = "blender"
+LISTENER_REFRESH_SECONDS = 5.0      # the add-on ignores notes older than 120 s
+WATCH_SECONDS = 0.5
+_listener = {"projects": None, "written": -1e9, "paths": set()}
+_seen = {}                           # {project: sent_unix of the last send seen}
 
 
 def handoff_folders():
@@ -122,6 +138,145 @@ def describe(export):
 
 
 # ---------------------------------------------------------------------------
+# opening the update when a project is sent
+# ---------------------------------------------------------------------------
+
+def waiting_scenes(window_manager):
+    """[(window, scene)] of Blender's windows whose scene follows a project with
+    *Open the update when sent* on."""
+    if window_manager is None:
+        return []
+    found = []
+    for win in window_manager.windows:
+        sc = win.scene
+        if sc is not None and sc.ac_source == 'ARCHICAD' and sc.ac_project and sc.ac_open_on_send:
+            found.append((win, sc))
+    return found
+
+
+def listener_paths():
+    return [os.path.join(folder, LISTENER_SUBFOLDER, f"{os.getpid()}.json") for folder in handoff_folders()]
+
+
+def write_listener(projects, now=None, force=False):
+    """Keep Blender's note for the Archicad add-on up to date: written while any
+    project is waited for (refreshed every few seconds), removed otherwise."""
+    now = time.time() if now is None else now
+    projects = sorted(set(projects))
+    paths = set(listener_paths())
+    if (not force and projects == _listener["projects"] and paths == _listener["paths"]
+            and now - _listener["written"] < LISTENER_REFRESH_SECONDS):
+        return
+    stale = _listener["paths"] - paths
+    _listener.update(projects=projects, written=now, paths=paths)
+    for path in stale:
+        _remove(path)
+    if not projects:
+        for path in paths:
+            _remove(path)
+        return
+    data = {"format": HANDOFF_FORMAT, "pid": os.getpid(), "updated_unix": int(now), "projects": projects,
+            "blender": bpy.app.version_string}
+    text = json.dumps(data, ensure_ascii=False)
+    for path in paths:
+        try:
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            tmp = path + ".tmp"
+            with open(tmp, "w", encoding="utf-8") as f:
+                f.write(text)
+            os.replace(tmp, path)
+        except OSError:
+            pass
+
+
+def remove_listener():
+    for path in set(_listener["paths"]) | set(listener_paths()):
+        _remove(path)
+    _listener.update(projects=None, written=-1e9, paths=set())
+
+
+def _remove(path):
+    try:
+        os.remove(path)
+    except OSError:
+        pass
+
+
+def new_sends(waiting, found):
+    """The (window, scene) pairs whose project was sent since it was last seen. The
+    first time a project is seen (Blender started, a scene starts following it),
+    its last send is only remembered, so an old send opens nothing. One dialog
+    per project, even if several windows show it."""
+    opened, due = set(), []
+    for win, sc in waiting:
+        export = found.get(sc.ac_project)
+        if export is None:
+            continue
+        sent = export.get("sent_unix", 0) or 0
+        last = _seen.get(sc.ac_project)
+        if last is None or sent > last:
+            _seen[sc.ac_project] = sent
+        if last is None or sent <= last or sc.ac_project in opened:
+            continue
+        if not os.path.isfile(export.get("model", "")):
+            continue
+        opened.add(sc.ac_project)
+        due.append((win, sc))
+    return due
+
+
+def busy():
+    """True while Blender should not be interrupted by a dialog: a render or a bake."""
+    for job in ('RENDER', 'RENDER_PREVIEW', 'OBJECT_BAKE', 'COMPOSITE'):
+        try:
+            if bpy.app.is_job_running(job):
+                return True
+        except (TypeError, ValueError):
+            pass
+    return False
+
+
+def open_update(win):
+    """Open the updater's dialog (as with Check before update) in the window, over
+    its largest 3D view, else its largest area."""
+    screen = win.screen
+    areas = sorted(screen.areas, key=lambda a: (a.type != 'VIEW_3D', -a.width * a.height))
+    if not areas:
+        return False
+    area = areas[0]
+    region = next((r for r in area.regions if r.type == 'WINDOW'), None)
+    with bpy.context.temp_override(window=win, screen=screen, area=area, region=region):
+        result = bpy.ops.odv.ac_update_from_fbx('INVOKE_DEFAULT', check=True)
+    return 'CANCELLED' not in result
+
+
+def watch():
+    """One tick of the timer: keep Blender's note, open the dialog for a new send.
+    Returns the projects a dialog was opened for. During a render or a bake the
+    send is only noted; the update can be started by hand afterwards."""
+    waiting = waiting_scenes(bpy.context.window_manager)
+    write_listener([sc.ac_project for _win, sc in waiting])
+    if not waiting:
+        return []
+    due = new_sends(waiting, {e["project"]: e for e in exports(refresh=True)})
+    if not due or busy():
+        return []
+    opened = []
+    for win, sc in due:
+        if open_update(win):
+            opened.append(sc.ac_project)
+    return opened
+
+
+def _tick():
+    try:
+        watch()
+    except Exception:
+        traceback.print_exc()
+    return WATCH_SECONDS
+
+
+# ---------------------------------------------------------------------------
 # UI
 # ---------------------------------------------------------------------------
 
@@ -170,6 +325,7 @@ def draw_source(layout, scene):
         layout.label(text="Its last model is gone: send it again", icon='ERROR')
     else:
         layout.label(text=describe(export), icon='CHECKMARK')
+    layout.prop(scene, "ac_open_on_send")
 
 
 classes = (ODV_OT_ac_pick_project, ODV_MT_ac_archicad_projects)
@@ -187,12 +343,22 @@ def register():
     bpy.types.Scene.ac_project = bpy.props.StringProperty(
         name="Archicad project",
         description="The Archicad project whose model the update reads, as Send to Blender names it")
+    bpy.types.Scene.ac_open_on_send = bpy.props.BoolProperty(
+        name="Open the update when sent", default=True,
+        description=("When Archicad sends this project, open the update dialog here (Send to Blender also "
+                     "brings this window to the front). Nothing changes until you click Update"))
     for c in classes:
         bpy.utils.register_class(c)
+    if not bpy.app.timers.is_registered(_tick):
+        bpy.app.timers.register(_tick, first_interval=1.0, persistent=True)
 
 
 def unregister():
+    if bpy.app.timers.is_registered(_tick):
+        bpy.app.timers.unregister(_tick)
+    remove_listener()
     for c in reversed(classes):
         bpy.utils.unregister_class(c)
     del bpy.types.Scene.ac_source
     del bpy.types.Scene.ac_project
+    del bpy.types.Scene.ac_open_on_send

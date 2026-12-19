@@ -11,6 +11,7 @@ namespace odv {
 struct SendResult {
 	bool			ok = false;
 	bool			canceled = false;
+	bool			switchedToBlender = false;	// a Blender followed the project and came to the front
 	GS::UniString	message;		// one line for the palette or the report
 	GS::UniString	modelPath;		// the OBJ written
 	Int32			elements = 0;
