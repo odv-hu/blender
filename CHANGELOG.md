@@ -5,6 +5,10 @@ Versions follow semantic versioning; tags are `vX.Y.Z` on `main` (see `docs/RELE
 
 ## Unreleased
 
+### Changed
+
+- The update no longer seems to hang on a large model: when a send arrives (or *Update* is clicked with *Check before update* on), a panel over the 3D view shows at once that the model is being read, with the project, the model's size and a bar through the stages; the dialog follows when the model is in. Clicks while it reads are ignored, Esc cancels.
+
 ## 0.1.2 (2026-12-19)
 
 ### Added

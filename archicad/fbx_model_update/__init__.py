@@ -22,6 +22,7 @@ the project's name.
 
 import os
 import re
+import traceback
 from math import radians
 
 import bmesh
@@ -30,7 +31,7 @@ import numpy as np
 from mathutils import Matrix, Vector
 from mathutils.bvhtree import BVHTree
 
-from . import archicad_link, box_uv
+from . import archicad_link, box_uv, progress
 
 
 DUP_SUFFIX = re.compile(r"^(.*)\.(\d{3})$")
@@ -767,7 +768,33 @@ def prepare(scene, report=None):
     Changes nothing in the target collection. Returns an UpdatePlan, or None
     (with an error reported) when there is nothing to import.
     """
+    steps = prepare_steps(scene, report)
+    try:
+        while True:
+            next(steps)
+    except StopIteration as done:
+        return done.value
+
+
+def model_size_text(path):
+    try:
+        size = os.path.getsize(path)
+    except OSError:
+        return ""
+    return f"{size / 1e6:.0f} MB" if size >= 1e6 else f"{max(size / 1e3, 1):.0f} kB"
+
+
+def prepare_steps(scene, report=None, state=None):
+    """prepare() in stages, so that a progress display can be drawn between them.
+
+    Yields (fraction done, what comes next) before each stage; the plan (or None)
+    is the generator's return value. `state["plan"]` holds the plan as soon as it
+    exists, so a caller that stops early can discard() what was imported so far.
+    Reading the model is the long stage: one call into Blender's importer, during
+    which Blender cannot draw.
+    """
     report = report or (lambda level, text: print(f"[AC Updater] {text}"))
+    state = {} if state is None else state
     path, problem = archicad_link.model_path(scene, refresh=True)
     if problem:
         report({'ERROR'}, problem)
@@ -775,8 +802,11 @@ def prepare(scene, report=None):
     if not os.path.isfile(path):
         report({'ERROR'}, f"Model file not found: {os.path.basename(path) or path}")
         return None
+    size = model_size_text(path)
+    yield 0.03, f"Reading the model{' (' + size + ')' if size else ''}"
 
     plan = UpdatePlan()
+    state["plan"] = plan
     plan.key = settings_key(scene)
     plan.path = path
     plan.target_name = scene.ac_target_collection
@@ -795,6 +825,7 @@ def prepare(scene, report=None):
         if obj not in in_temp:
             move_exclusively(obj, temp)
 
+    yield 0.75, "Grouping by surface"
     dedupe_materials(imported)
     incoming = bucket_by_material(imported, temp)
     plan.offset = offset_of(plan.target)
@@ -803,9 +834,12 @@ def prepare(scene, report=None):
         shift = Matrix.Translation(plan.offset)
         for obj in incoming.values():
             obj.data.transform(shift)
-    clean_up(incoming.values(), scene)
     plan.incoming = incoming
+    if scene.ac_merge_by_distance or scene.ac_smooth_by_angle:
+        yield 0.85, "Cleaning up"
+        clean_up(incoming.values(), scene)
 
+    yield 0.93, "Comparing with the scene"
     if plan.target is not None:
         # objects of earlier removed surfaces are matched too, so that they come back (#8)
         plan.removed = removed_collection(plan.target)
@@ -1199,6 +1233,151 @@ class ODV_OT_ac_box_uv_remove(bpy.types.Operator):
         return {'FINISHED'}
 
 
+# ---------------------------------------------------------------------------
+# reading the model with a progress display (#15)
+# ---------------------------------------------------------------------------
+#
+# A large model takes seconds to read. Rather than a Blender that seems to do
+# nothing, a panel over the 3D view says at once what is being read and how far
+# it is; the dialog follows when the model is in. Reading the model itself is
+# one call into the importer, during which Blender cannot draw, so the bar
+# moves from stage to stage rather than smoothly. Clicks while it reads are
+# swallowed; Esc cancels.
+
+_loading = None   # the Loading under way, if any
+
+
+class Loading:
+    """prepare_steps() run one stage at a time, with what the panel shows."""
+
+    def __init__(self, scene, report=None):
+        self.state = {}
+        self.steps = prepare_steps(scene, report, self.state)
+        self.fraction, self.label = 0.0, "Starting"
+        if scene.ac_source == 'ARCHICAD':
+            self.title = "Update from Archicad"
+            self.detail = scene.ac_project
+        else:
+            self.title = "Update model"
+            self.detail = os.path.basename(archicad_link.model_path(scene)[0])
+        self.plan = None
+        self.done = False
+        self.area = 0          # as_pointer() of the area to draw in; 0: every 3D view
+
+    def step(self):
+        """Run the next stage. True while more remain; then .plan is the result."""
+        try:
+            self.fraction, self.label = next(self.steps)
+            return True
+        except StopIteration as done:
+            self.plan, self.fraction, self.done = done.value, 1.0, True
+            return False
+
+    def cancel(self):
+        """Stop and throw away what was imported so far."""
+        self.steps.close()
+        discard(self.state.get("plan"))
+        self.plan, self.done = None, True
+
+
+def _draw_loading():
+    loading = _loading
+    context = bpy.context
+    if loading is None or context.region is None:
+        return
+    if loading.area and context.area is not None and context.area.as_pointer() != loading.area:
+        return
+    progress.draw_panel(context.region, loading.title, loading.detail, loading.label + "…",
+                        loading.fraction, context.preferences.system.ui_scale)
+
+
+def _redraw(context):
+    screen = context.window.screen if context.window else context.screen
+    for area in (screen.areas if screen else []):
+        area.tag_redraw()
+
+
+def start_loading():
+    """Read the model with the progress panel; the dialog comes when it is in."""
+    return bpy.ops.odv.ac_load_update('INVOKE_DEFAULT')
+
+
+class ODV_OT_ac_load_update(bpy.types.Operator):
+    bl_idname = "odv.ac_load_update"
+    bl_label = "Read the model"
+    bl_description = "Read the model with a progress display, then show what the update will change"
+    bl_options = {'INTERNAL'}
+
+    def invoke(self, context, event):
+        global _loading, _pending
+        if _loading is not None:
+            return {'CANCELLED'}                # already reading
+        discard(_pending)
+        _pending = None
+        clear_check_list(context.window_manager)
+        _loading = Loading(context.scene, self.report)
+        _loading.area = context.area.as_pointer() if context.area is not None else 0
+        wm = context.window_manager
+        self._handler = bpy.types.SpaceView3D.draw_handler_add(_draw_loading, (), 'WINDOW', 'POST_PIXEL')
+        self._timer = wm.event_timer_add(0.01, window=context.window)
+        wm.progress_begin(0, 100)
+        self._status(context)
+        wm.modal_handler_add(self)
+        _redraw(context)
+        return {'RUNNING_MODAL'}
+
+    def modal(self, context, event):
+        global _pending
+        loading = _loading
+        if event.type == 'ESC' and event.value == 'PRESS':
+            self._finish(context)
+            loading.cancel()
+            self.report({'INFO'}, "Update canceled; the scene is as it was")
+            return {'CANCELLED'}
+        if event.type != 'TIMER':
+            return {'RUNNING_MODAL'}            # no second click while the model is read
+        try:
+            more = loading.step()
+        except Exception as error:
+            self._finish(context)
+            loading.cancel()
+            self.report({'ERROR'}, f"Reading the model failed: {error}")
+            traceback.print_exc()
+            return {'CANCELLED'}
+        if more:
+            context.window_manager.progress_update(int(loading.fraction * 100))
+            self._status(context)
+            _redraw(context)
+            return {'RUNNING_MODAL'}
+        self._finish(context)
+        if loading.plan is None:
+            return {'CANCELLED'}
+        _pending = loading.plan
+        try:
+            bpy.ops.odv.ac_update_from_fbx('INVOKE_DEFAULT', check=True, prepared=True)
+        except RuntimeError as error:
+            discard(_pending)
+            _pending = None
+            self.report({'ERROR'}, str(error))
+            return {'CANCELLED'}
+        return {'FINISHED'}
+
+    def _status(self, context):
+        if context.workspace is not None and _loading is not None:
+            context.workspace.status_text_set(f"{_loading.title}: {_loading.label}…   Esc to cancel")
+
+    def _finish(self, context):
+        global _loading
+        wm = context.window_manager
+        wm.event_timer_remove(self._timer)
+        bpy.types.SpaceView3D.draw_handler_remove(self._handler, 'WINDOW')
+        wm.progress_end()
+        if context.workspace is not None:
+            context.workspace.status_text_set(None)
+        _loading = None
+        _redraw(context)
+
+
 class ODV_OT_ac_update_from_fbx(bpy.types.Operator):
     bl_idname = "odv.ac_update_from_fbx"
     bl_label = "Update model from FBX"
@@ -1210,6 +1389,9 @@ class ODV_OT_ac_update_from_fbx(bpy.types.Operator):
     check: bpy.props.BoolProperty(
         name="Check", default=False, options={'HIDDEN', 'SKIP_SAVE'},
         description="Show the dialog even with Check before update off (a send from Archicad)")
+    prepared: bpy.props.BoolProperty(
+        name="Prepared", default=False, options={'HIDDEN', 'SKIP_SAVE'},
+        description="The model has been read already (by Read the model): show the dialog")
 
     @classmethod
     def poll(cls, context):
@@ -1224,9 +1406,14 @@ class ODV_OT_ac_update_from_fbx(bpy.types.Operator):
         scene = context.scene
         if not (scene.ac_confirm_update or self.check):
             return self.execute(context)
-        discard(_pending)
-        _pending = prepare(scene, self.report)
-        if _pending is None:
+        if not self.prepared:
+            # read the model with a progress display first; that comes back here, prepared
+            start_loading()
+            return {'CANCELLED'}
+        if not plan_valid(_pending, scene):
+            discard(_pending)
+            _pending = None
+            self.report({'ERROR'}, "The model read for the update is gone or out of date: update again")
             return {'CANCELLED'}
         fill_check_list(context.window_manager, _pending, scene)
         return context.window_manager.invoke_props_dialog(
@@ -1470,6 +1657,7 @@ classes = (
     ODV_OT_ac_map_fill,
     ODV_OT_ac_box_uv_add,
     ODV_OT_ac_box_uv_remove,
+    ODV_OT_ac_load_update,
     ODV_OT_ac_update_from_fbx,
     ODV_OT_ac_apply_offset,
     ODV_OT_ac_copy_offset,

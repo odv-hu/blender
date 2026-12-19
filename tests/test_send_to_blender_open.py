@@ -19,10 +19,13 @@ not for another project or once the note is stale; a project's first send seen
 opens nothing, a new send opens the dialog once (one per project, also with two
 windows), not for a model that is gone, not during a render; the operator shows
 the dialog for a send even with *Check before update* off, and runs straight
-away without it as before; a model sent again while the dialog was open makes
-the prepared update stale, so the newer model is imported.
+away without it as before; the model is read first in stages for the progress
+panel (reading with its size, grouping, a clean-up if on, comparing; the bar
+only moves forward), then the dialog opens; Esc while reading leaves the scene
+as it was; a model sent again while the dialog was open makes the prepared
+update stale, and it is refused rather than read again in a loop.
 Not covered: the add-on in Archicad, Blender's real window coming to the front,
-the dialog drawn in a real window.
+the modal operator, the panel and the dialog drawn in a real window.
 It never opens or saves a .blend. Exit code 1 if a check fails.
 """
 import json
@@ -186,34 +189,132 @@ class WM:
         return {'RUNNING_MODAL'}
 
 
-def invoke(check_flag):
+loads = []
+fu.start_loading = lambda: loads.append(1) or {'RUNNING_MODAL'}
+
+
+def invoke(check_flag, prepared=False):
     wm = WM()
     ran = []
-    op = SimpleNamespace(check=check_flag, report=lambda *a: None, execute=lambda ctx: ran.append(1) or {'FINISHED'})
+    loads.clear()
+    op = SimpleNamespace(check=check_flag, prepared=prepared, report=lambda *a: None,
+                         execute=lambda ctx: ran.append(1) or {'FINISHED'})
     ctx = SimpleNamespace(scene=scene, window_manager=wm)
     result = fu.ODV_OT_ac_update_from_fbx.invoke(op, ctx, None)
-    return result, wm.dialogs, ran
+    return result, wm.dialogs, ran, list(loads)
 
 
 scene.ac_confirm_update = False
 send(PROJECT, 1050, 1.0)
-result, dialogs, ran = invoke(True)
-check("a send opens the dialog with Check before update off", dialogs == ["Update"] and not ran
-      and fu._pending is not None, str((result, dialogs, ran)))
+result, dialogs, ran, started = invoke(True)
+check("a send starts reading the model with the progress panel, no dialog yet",
+      started == [1] and not dialogs and not ran and result == {'CANCELLED'}, str((result, dialogs, ran, started)))
+fu._pending = fu.prepare(scene)
+result, dialogs, ran, started = invoke(True, prepared=True)
+check("once read, the dialog opens with Check before update off", dialogs == ["Update"] and not ran and not started)
 plan = fu._pending
 check("the prepared update is valid", fu.plan_valid(plan, scene))
 time.sleep(1.1)
 send(PROJECT, 1060, 3.0)                 # sent again while the dialog is open
 check("a model sent again makes it stale", not fu.plan_valid(plan, scene))
-fu.discard(plan)
-fu._pending = None
-result, dialogs, ran = invoke(False)
-check("the button with Check before update off still runs straight away", ran == [1] and not dialogs)
+result, dialogs, ran, started = invoke(True, prepared=True)
+check("a stale read model is refused, not read again in a loop",
+      result == {'CANCELLED'} and not dialogs and not started and fu._pending is None)
+result, dialogs, ran, started = invoke(False)
+check("the button with Check before update off still runs straight away", ran == [1] and not dialogs and not started)
 scene.ac_confirm_update = True
-result, dialogs, ran = invoke(False)
-check("and with it on shows the dialog, as before", dialogs == ["Update"] and not ran)
-fu.discard(fu._pending)
-fu._pending = None
+result, dialogs, ran, started = invoke(False)
+check("with it on, the button reads the model with the panel first", started == [1] and not dialogs)
+
+# --- 5b. reading in stages, for the progress panel -----------------------------------------
+fu.apply(fu.prepare(scene), scene)       # the model in the scene, as after a first update
+loading = fu.Loading(scene)
+seen = []
+while loading.step():
+    seen.append((round(loading.fraction, 2), loading.label))
+labels = [label for _f, label in seen]
+check("stages: reading (with the size), grouping, comparing",
+      len(labels) == 3 and labels[0].startswith("Reading the model (") and labels[0].endswith("B)")
+      and labels[1:] == ["Grouping by surface", "Comparing with the scene"], str(seen))
+check("the bar only moves forward", [f for f, _l in seen] == sorted(f for f, _l in seen) and loading.fraction == 1.0)
+check("the result is a plan like prepare()'s", loading.done and fu.plan_valid(loading.plan, scene)
+      and loading.plan.matched == {"Paint"}, str(loading.plan.matched if loading.plan else None))
+check("title and detail for the panel", loading.title == "Update from Archicad" and loading.detail == PROJECT)
+fu.discard(loading.plan)
+scene.ac_merge_by_distance = True
+loading = fu.Loading(scene)
+labels = []
+while loading.step():
+    labels.append(loading.label)
+check("with a clean-up on, its stage is shown too", "Cleaning up" in labels, str(labels))
+fu.discard(loading.plan)
+scene.ac_merge_by_distance = False
+
+
+def datablocks():
+    return {k: sorted(d.name_full for d in getattr(bpy.data, k)) for k in ("objects", "meshes", "materials", "collections")}
+
+
+before = datablocks()
+loading = fu.Loading(scene)
+loading.step()                           # before reading
+loading.step()                           # read: the import is in the temp collection
+temp = bpy.data.collections.get(scene.ac_temp_collection)
+check("after the reading stage the import is there", temp is not None and len(temp.objects) > 0)
+loading.cancel()
+after = datablocks()
+check("Esc after reading leaves the scene as it was", after["objects"] == before["objects"]
+      and after["meshes"] == before["meshes"] and after["materials"] == before["materials"]
+      and len(bpy.data.collections[scene.ac_temp_collection].objects) == 0, str((before, after)))
+loading = fu.Loading(scene)
+loading.cancel()
+check("Esc before anything was read: nothing to undo", datablocks()["objects"] == before["objects"])
+errors = []
+other_scene.ac_project = "Nothing sent"
+loading = fu.Loading(other_scene, lambda level, text: errors.append(text))
+check("nothing sent: no stage, no plan, a message", not loading.step() and loading.plan is None and errors, str(errors))
+from odv_tools.archicad.fbx_model_update import progress  # noqa: E402
+
+
+def draw_offscreen(fraction, w=600, h=300):
+    """The panel drawn into an offscreen buffer: (H, W, 4) uint8, or None without a GPU."""
+    import gpu
+    import numpy as np
+    from mathutils import Matrix
+    try:
+        gpu.init()
+    except Exception:
+        pass
+    try:
+        off = gpu.types.GPUOffScreen(w, h)
+    except Exception as error:
+        print(f"no GPU for drawing: {error}")
+        return None
+    with off.bind():
+        fb = gpu.state.active_framebuffer_get()
+        fb.clear(color=(0.0, 0.0, 0.0, 1.0))
+        with gpu.matrix.push_pop(), gpu.matrix.push_pop_projection():
+            gpu.matrix.load_identity()
+            gpu.matrix.load_projection_matrix(Matrix(((2 / w, 0, 0, -1), (0, 2 / h, 0, -1), (0, 0, 1, 0), (0, 0, 0, 1))))
+            progress.draw_panel(SimpleNamespace(width=w, height=h), "Update from Archicad", PROJECT,
+                                "Reading the model (129 MB)…", fraction)
+        px = np.array(fb.read_color(0, 0, w, h, 4, 0, 'UBYTE').to_list(), dtype=np.uint8).reshape(h, w, 4)
+    off.free()
+    return px
+
+
+px = draw_offscreen(0.4)
+if px is None:
+    check("the panel's drawing code is there (no GPU here to draw it)", callable(progress.draw_panel))
+else:
+    import numpy as np
+    fill = np.all(np.abs(px[..., :3].astype(int) - [round(c * 255) for c in progress.FILL[:3]]) < 6, -1)
+    xs = np.nonzero(fill)[1]
+    panel = np.all(np.abs(px[..., :3].astype(int) - [round(c * 255) for c in progress.BACKGROUND[:3]]) < 4, -1)
+    check("panel drawn: background, a bar filled to 40 %, text",
+          panel.sum() > 20000 and len(xs) and abs((xs.max() - xs.min() + 1) / 348 - 0.4) < 0.02
+          and (px[..., :3].max(-1) > 200).sum() > 100,
+          f"panel {panel.sum()} px, fill {xs.min() if len(xs) else '-'}-{xs.max() if len(xs) else '-'}")
 
 # --- 6. unregister ---------------------------------------------------------------------
 link.write_listener([PROJECT], force=True)

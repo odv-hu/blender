@@ -237,8 +237,9 @@ def busy():
 
 
 def open_update(win):
-    """Open the updater's dialog (as with Check before update) in the window, over
-    its largest 3D view, else its largest area."""
+    """Start the update in the window, over its largest 3D view, else its largest
+    area: the model is read with a progress panel there, then the dialog opens
+    (as with Check before update)."""
     screen = win.screen
     areas = sorted(screen.areas, key=lambda a: (a.type != 'VIEW_3D', -a.width * a.height))
     if not areas:
@@ -246,8 +247,8 @@ def open_update(win):
     area = areas[0]
     region = next((r for r in area.regions if r.type == 'WINDOW'), None)
     with bpy.context.temp_override(window=win, screen=screen, area=area, region=region):
-        result = bpy.ops.odv.ac_update_from_fbx('INVOKE_DEFAULT', check=True)
-    return 'CANCELLED' not in result
+        bpy.ops.odv.ac_update_from_fbx('INVOKE_DEFAULT', check=True)
+    return True
 
 
 def watch():
